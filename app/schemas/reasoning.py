@@ -225,6 +225,27 @@ class VerifyExplanationResponse(Closed):
 
 # ---- 노트 사이 연결 (AI 쪽 제안 operation, 계약 v0.1.0 에 없음) ----
 
+class LinkSpan(Closed):
+    noteId: Id
+    startOffset: Offset
+    endOffset: EndOffset
+    quote: Quote
+
+
+class AcceptedExternal(Closed):
+    url: Annotated[str, StringConstraints(min_length=1, max_length=2048)]
+    summary: Annotated[str, StringConstraints(min_length=1, max_length=300)]
+
+
+class AcceptedKnowledge(Closed):
+    """사용자가 '이해함' 으로 받아들인 추천 하나 (BE 가 저장하고 요청마다 실어 보낸다. AI 서버는 상태가 없다)."""
+    id: Id                                                                   # BE 추천 id. 같은 추천이면 요청마다 같다
+    conclusion: Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+    sources: Annotated[list[LinkSpan], Field(min_length=1, max_length=20)]    # 기댄 노트 구간
+    external: Annotated[list[AcceptedExternal], Field(max_length=1)] = []
+    labels: Annotated[list[Label], Field(min_length=1, max_length=8)]         # 추천 경로의 키워드 표기 (경로 순서)
+
+
 class LinksRequest(Closed):
     context: Context
     profileVersion: Version
@@ -233,13 +254,7 @@ class LinksRequest(Closed):
     policy: Policy
     k: Annotated[int, Field(ge=1, le=30)] = 10
     minConfidence: Annotated[float, Field(ge=0, le=1)] = 0.0
-
-
-class LinkSpan(Closed):
-    noteId: Id
-    startOffset: Offset
-    endOffset: EndOffset
-    quote: Quote
+    accepted: Annotated[list[AcceptedKnowledge], Field(max_length=200)] = []  # 없으면 지금까지와 결과가 같다
 
 
 class LinkBridge(Closed):
@@ -278,7 +293,15 @@ class NoteLink(Closed):
     paths: Annotated[list[LinkPath], Field(max_length=10)]
 
 
+class AcceptedState(Closed):
+    id: Id
+    keyword: Label                                                           # 이 지식이 들어갈 키워드 이름
+    status: Literal["live", "evidence_lost"]                                # 기댄 구간이 요청의 노트 본문에 모두 있으면 live
+
+
 class LinksResponse(Closed):
     context: dict
     meta: ResponseMeta
     links: Annotated[list[NoteLink], Field(max_length=30)]
+    # 요청의 accepted 중 기댄 노트가 모두 이 요청에 있는 것만 판정해 돌려준다 (요청 순서)
+    accepted: Annotated[list[AcceptedState], Field(max_length=200)] = []

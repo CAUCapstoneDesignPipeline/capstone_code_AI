@@ -175,6 +175,29 @@ def merge_into(keywords: list[Keyword], meta: dict[str, dict], records: list[dic
     return out, meta
 
 
+def keyword_name(labels: list[str]) -> str:
+    """받아들인 지식이 들어갈 키워드 이름: 추천 경로의 양 끝 키워드를 잇는다 ("재시도 · 멱등성").
+    양 끝이 느슨하게 같거나 이으면 표기 한도(200자)를 넘으면 첫 키워드만 쓴다."""
+    first, last = labels[0].strip(), labels[-1].strip()
+    joined = f"{first} · {last}"
+    return first if loose_key(first) == loose_key(last) or len(joined) > 200 else joined
+
+
+def request_states(items: list[dict], texts: dict[str, str]) -> list[dict]:
+    """운영 /note-links 요청의 accepted → [{id, keyword, status}] (요청 순서).
+    items: [{id, labels, sources: [{noteId, quote}]}], texts: 요청에 실린 노트의 noteId(소문자) → 본문.
+    기댄 노트가 요청에 하나라도 없으면 판정하지 않고 뺀다 (BE 가 후보를 나눠 보내면 다른 요청에서 판정된다).
+    기댄 구간(quote)이 본문에 그대로 있으면 live, 하나라도 없으면 evidence_lost (locate 와 같은 규칙. 위치는 따지지 않는다)."""
+    out = []
+    for item in items:
+        bodies = [texts.get(s["noteId"].lower()) for s in item["sources"]]
+        if any(b is None for b in bodies):
+            continue
+        live = all(s["quote"] in b for s, b in zip(item["sources"], bodies))
+        out.append({"id": item["id"], "keyword": keyword_name(item["labels"]), "status": LIVE if live else LOST})
+    return out
+
+
 class AcceptedStore:
     """받아들인 지식 기록 (JSON 파일 하나, 원자적으로 쓴다). version 은 바뀔 때마다 오르고 색인 캐시의 열쇠가 된다.
     KEY 는 기록을 가리키는 칸 (같은 값이면 같은 기록)이다."""

@@ -208,6 +208,40 @@ def test_note_links(client):
         assert u[2 * e["startOffset"]:2 * e["endOffset"]].decode("utf-16-le") == e["quote"]
 
 
+def test_note_links_accepted(client):
+    """받아들인 지식: 기댄 구간이 요청의 노트에 살아 있는지와 키워드 이름을 돌려준다. links 는 그대로다."""
+    ids = {k: str(uuid.uuid5(uuid.NAMESPACE_URL, k)) for k in NOTES}
+    snap = lambda k: {"noteId": ids[k], "noteVersion": 1, "inputRevision": 1, "title": k, "body": NOTES[k],
+                      "bodySha256": sha(NOTES[k]), "topic": {"id": None, "name": "미분류"}}
+    policy = {"version": "p1", "relationTypes": [{"code": c, "label": c, "description": c} for c in
+                                                 ("is_a", "part_of", "used_for", "analogous_to")],
+              "compositionRules": [{"firstType": "part_of", "secondType": "used_for", "resultType": "used_for"}]}
+    span = lambda k, q: {"noteId": ids[k], "startOffset": 0, "endOffset": len(q), "quote": q}
+    item = lambda n, sources, labels, **more: dict(id=str(uuid.uuid5(uuid.NAMESPACE_URL, n)), conclusion="로그 버퍼는 복구에 쓰인다.",
+                                                   sources=sources, labels=labels, **more)
+    qa, qb = "로그 버퍼는 메모리에 있다.", "WAL은 복구를 위해 쓰인다."
+    accepted = [item("live", [span("a", qa), span("b", qb)], ["로그 버퍼", "WAL", "복구"],
+                     external=[{"url": "https://example.com/wal", "summary": "WAL 요약"}]),
+                item("lost", [span("a", qa), span("b", "지워진 문장이다.")], ["WAL", "wal"]),
+                item("outside", [span("a", qa), {**span("b", qb), "noteId": str(uuid.uuid4())}], ["로그 버퍼", "복구"])]
+
+    def call(**more):
+        ctx = dict(CONTEXT, stageExecutionId=str(uuid.uuid4()), noteId=ids["a"], noteVersion=1, inputRevision=1)
+        return post(client, "/note-links", {"context": ctx, "profileVersion": "links-det-1", "note": snap("a"),
+                                            "candidates": [snap("b"), snap("c")], "policy": policy, **more})
+
+    plain, r = call(), call(accepted=accepted)
+    assert plain.status_code == 200 and plain.json()["accepted"] == []
+    assert r.status_code == 200, r.text
+    assert r.json()["links"] == plain.json()["links"]                        # 아직 경로 후보의 재료로 쓰지 않는다
+    # 기댄 노트가 요청에 없는 지식은 판정하지 않고 뺀다. 양 끝 표기가 느슨하게 같으면 이름은 첫 표기 하나다
+    assert r.json()["accepted"] == [{"id": accepted[0]["id"], "keyword": "로그 버퍼 · 복구", "status": "live"},
+                                    {"id": accepted[1]["id"], "keyword": "WAL", "status": "evidence_lost"}]
+    dup = call(accepted=[accepted[0], accepted[0]])
+    assert dup.status_code == 422 and code(dup) == "INVALID_REFERENCE"
+    assert call(accepted=[dict(accepted[0], labels=[])]).status_code == 400  # 경로 표기가 없으면 스키마 위반
+
+
 class FakeLLM:
     provider, model = "anthropic", "claude-opus-5-5"
 
