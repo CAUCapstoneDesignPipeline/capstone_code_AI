@@ -20,6 +20,7 @@ from app.core.errors import AiError
 from app.schemas.reasoning import LinkBridge, LinkPath, LinkSpan, LinkStep, LinksRequest, LinksResponse, NoteLink
 from app.services.concepts.markdown import Utf16Index
 from app.services.links import build_corpus, related_notes
+from app.services.links.accepted import request_states
 from app.services.links.context import context_spans
 from app.services.links.corpus import EntryMemo
 from app.services.links.linker import directed_paths
@@ -46,6 +47,11 @@ async def note_links(request: Request):
             raise AiError("INVALID_REFERENCE", [(f"candidates.{i}.noteId", "duplicate")])
         seen.add(d.noteId.lower())
         check_snapshot(d, f"candidates.{i}")
+    known = set()
+    for i, item in enumerate(req.accepted):
+        if item.id.lower() in known:
+            raise AiError("INVALID_REFERENCE", [(f"accepted.{i}.id", "duplicate")])
+        known.add(item.id.lower())
     codes, rules = check_policy(req.policy)
     policy_types = [(t.code, t.label, t.description) for t in req.policy.relationTypes]
     snapshots = {d.noteId: d for d in (note, *req.candidates)}
@@ -92,7 +98,10 @@ async def note_links(request: Request):
         return out
 
     links = await run(request, profile, work)
+    # 받아들인 지식: 지금은 기댄 구간이 살아 있는지와 키워드 이름만 돌려준다. 경로 후보의 재료로는 아직 쓰지 않는다 (#33)
+    accepted = request_states([a.model_dump() for a in req.accepted], {k.lower(): d.body for k, d in snapshots.items()})
     typed = "typer" in profile.requires
     model = f"{profile.model}:{state.typer.model}" if typed else None
     return build(LinksResponse, context=data["context"],
-                 meta=meta(profile, t0, "local+" + state.typer.provider if typed else "local", model), links=links)
+                 meta=meta(profile, t0, "local+" + state.typer.provider if typed else "local", model), links=links,
+                 accepted=accepted)

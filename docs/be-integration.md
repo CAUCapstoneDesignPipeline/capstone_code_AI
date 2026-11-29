@@ -114,12 +114,19 @@ OpenAI 키가 있는 서버에서는 `extract-default` 요청의 노트 원문�
 | `candidates` | 후보 `NoteSnapshot` 1~200개. 본문 합계가 요청 한도(2 MiB)를 넘지 않게 BE 가 고른다 (예: 같은 주제, 최근 수정, 개념 표기가 겹치는 노트) |
 | `policy` | 관계 유형·합성 규칙. 경로의 `proposedTypeCode` 를 여기서 계산한다 |
 | `k` (1~30, 기본 10), `minConfidence` (0~1, 기본 0) | 돌려줄 노트 수, 연결에 쓸 개념의 최소 신뢰도 (`/extract` 의 concept confidence 와 같은 값, 양쪽 노트 모두에 적용) |
+| `accepted` (0~200, 기본 빈 목록) | 사용자가 '이해함' 으로 받아들인 추천. `id`(BE 추천 id), `conclusion`, `sources`(기댄 노트 구간, span 과 같은 모양), `external`(0~1개: `url`·`summary`), `labels`(추천 경로의 키워드 표기) |
 
 응답 `links[]`: `noteId`, `score`, `bridges[]` (공유 개념, 양쪽 신뢰도, 양쪽 근거 문장 span),
 `paths[]` (`source`, `bridge`, `target`, `steps[2]`, `proposedTypeCode`). 단계마다 `evidence` (관계 근거) 와 `context`
 (같은 절에서 그 단계의 두 개념 중 하나 이상을 말하는 다른 문장, ⑦⑧ 의 문맥 근거). 모든 span 은 원문 UTF-16 위치이고
 quote 는 원문 slice 와 같다. **경로 단계의 근거 span 은 그 노트의 `/extract` 응답 evidence 와 같은 위치**이므로
 BE 는 `(noteId, startOffset, endOffset)` 로 자기가 저장한 evidence·relation UUID 를 찾아 ⑤~⑧ 에 넣는다.
+
+응답 `accepted[]`: 요청의 `accepted` 중 **기댄 노트가 모두 이 요청에 실린 것만** 판정해 `id`, `keyword`, `status` 를 돌려준다.
+`status` 는 기댄 구간의 quote 가 요청의 노트 본문에 모두 있으면 `live`, 하나라도 없으면 `evidence_lost` 다. `keyword` 는
+이 지식이 들어갈 키워드 이름으로, 지금은 경로 양 끝 표기를 잇는다 (`재시도 · 멱등성`). BE 는 이 이름으로 자기 그래프에
+`origin=generated` 키워드를 둔다. **받아들인 지식을 경로 후보의 재료로 쓰는 것은 아직 하지 않는다** (#33): `accepted` 를 보내도
+`links` 는 같다.
 
 점수: 공유 개념마다 `양쪽 중요도의 곱 ÷ log(1 + 그 개념이 나온 노트 수)` 의 합 (Adamic-Adar). 후보 노트의 15% 와
 5개 중 큰 수보다 많은 노트에 나오는 흔한 개념은 뺀다. 같은 개념의 판단은 표기 정규화(공백·하이픈·대소문자)와
