@@ -9,11 +9,36 @@
 
 import hashlib
 import math
+import threading
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
 ROUND = 6
+CACHE_ITEMS = 8192          # 1024차원 float64 벡터 기준 약 64MB
+
+
+class VectorCache:
+    """입력 문자열 → 벡터 LRU. 분석마다 같은 개념 이름(바뀌지 않은 노트의 개념)을 다시 보내므로 모델 계산을 건너뛴다.
+    모델·revision 이 프로세스 안에서 고정이라 key 는 문자열뿐이다. 벡터는 float64 로 두어 캐시 여부와 관계없이 같은 값을 돌려준다."""
+
+    def __init__(self, capacity: int = CACHE_ITEMS):
+        self.capacity, self._items, self._lock = capacity, OrderedDict(), threading.Lock()
+
+    def get(self, text: str):
+        with self._lock:
+            vec = self._items.get(text)
+            if vec is not None:
+                self._items.move_to_end(text)
+            return vec
+
+    def put(self, text: str, vec):
+        with self._lock:
+            self._items[text] = vec
+            self._items.move_to_end(text)
+            while len(self._items) > self.capacity:
+                self._items.popitem(last=False)
 
 
 class EmbeddingError(Exception):
@@ -82,12 +107,21 @@ class SentenceTransformerEmbedder:
         self.dims = int(self._st.get_sentence_embedding_dimension())
         self.max_tokens = int(self._st.max_seq_length)
         self.preprocessing_version = f"prefix:{prefix.strip() or 'none'}-normalized-v1"
+        self.cache = VectorCache()
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        inputs = [self.prefix + t for t in texts]
-        for i, t in enumerate(inputs):
-            # 토큰 한도를 넘으면 모델이 몰래 잘라 의미가 바뀐다. 잘라서 성공하지 않고 413 으로 거절한다.
-            if len(self._st.tokenizer(t)["input_ids"]) > self.max_tokens:
-                raise EmbeddingError("too_large", i)
-        vectors = self._st.encode(inputs, normalize_embeddings=False, convert_to_numpy=True, batch_size=32)
-        return [_normalize([float(v) for v in vec]) for vec in vectors]
+        import numpy as np
+        found = [self.cache.get(t) for t in texts]
+        todo = sorted({t for t, v in zip(texts, found) if v is None})
+        if todo:
+            inputs = [self.prefix + t for t in todo]
+            for t, inp in zip(todo, inputs):
+                # 토큰 한도를 넘으면 모델이 몰래 잘라 의미가 바뀐다. 잘라서 성공하지 않고 413 으로 거절한다.
+                if len(self._st.tokenizer(inp)["input_ids"]) > self.max_tokens:
+                    raise EmbeddingError("too_large", texts.index(t))
+            vectors = self._st.encode(inputs, normalize_embeddings=False, convert_to_numpy=True, batch_size=32)
+            new = {t: np.array(_normalize([float(v) for v in vec]), dtype=np.float64) for t, vec in zip(todo, vectors)}
+            for t, vec in new.items():
+                self.cache.put(t, vec)
+            found = [v if v is not None else new[t] for t, v in zip(texts, found)]
+        return [v.tolist() for v in found]

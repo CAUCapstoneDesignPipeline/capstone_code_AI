@@ -10,6 +10,7 @@
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,22 @@ from .cases import locate
 from .facts import CASES, KINDS, OPS, ROLES, Fact, FactEvidence, canon_op, canon_role, check_fact
 
 PROMPT_VERSION = "facts-llm-3"
+
+# 계산용 사실은 알고리즘·자료 구조·비용을 말하는 노트에서만 나온다. 이런 말이 하나도 없는 노트(보안 실습, 프로젝트 관리 …)는
+# LLM 을 부르지 않고 사실 없음으로 답한다. 사실이 있던 노트 307개 중 302개(98.4%)는 사실의 quote·주체만으로도 걸린다
+# (본문 전체로 거르므로 실제로는 이보다 높다). 팀 노트 257개 중 100개(39%)를 건너뛴다. 넓게 잡아 사실을 놓치지 않는 쪽을 고르고, 영어 낱말은 단어 경계로
+# 묶어 다른 낱말 속 글자(knowledge 의 edge, primary 의 prim, 트리거의 트리)로는 걸리지 않게 한다.
+CALC_TERMS = re.compile(
+    r"O\s*\(|Θ|Ω|\\(?:Theta|Omega|log)\b|\blog\b|"
+    r"\b(?:algorithm|complexity|amortiz|worst|heap|queue|stack|deque|tree|graph|vert(?:ex|ices)|edges?\b|hash|sort|search|array|"
+    r"linked\s*list|index|cache|disjoint|dijkstra|kruskal|bellman|floyd|bfs|dfs|greedy|backtrack|dynamic\s*programming)|"
+    r"\b(?:prim'?s|union[\s-]*find|divide[\s-]+and[\s-]+conquer)\b|"
+    r"복잡도|상각|최악|알고리즘|자료\s*구조|힙|큐|스택|덱|트리(?!거)|그래프|정점|간선|해시|정렬|탐색|배열|연결\s*리스트|인덱스|캐시|"
+    r"서로소|다익스트라|크루스칼|프림|벨만|플로이드|동적\s*계획|백트래킹|탐욕|분할\s*정복", re.I)
+
+
+def has_calculation_terms(body: str) -> bool:
+    return CALC_TERMS.search(body) is not None
 
 SYSTEM = f"""너는 컴퓨터 과학 공부 노트에서 '계산에 쓸 사실'을 뽑는다. 사실마다 그 사실을 말하는 원문 구절(quote)을 붙인다.
 
@@ -88,6 +105,8 @@ class FactExtractor:
 
     def extract(self, note_id: str, note_version: int, body: str, body_sha: str,
                 known_subjects: list[str] = (), known_roles: list[str] = (), known_ops: list[str] = ()) -> Extracted:
+        if not has_calculation_terms(body):
+            return Extracted([], {}, self.provider, self.model)
         known = [sorted(set(known_subjects)), sorted(set(known_roles) - set(ROLES)), sorted(set(known_ops) - set(OPS))]
         key = self._key(body, known)
         raw = self._cache_get(key)

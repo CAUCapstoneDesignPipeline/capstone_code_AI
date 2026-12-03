@@ -304,7 +304,7 @@ BE 가 할 일 (참조 구현 `app/client.py` `reconcile_cards`, 시험 `tests/s
 | findExternalKnowledge (제안) | `external-knowledge-llm-1` | LLM 이 웹 검색을 한 번 하고 출처 `{url, summary}` 를 내면 코드가 검색 결과에 없는 URL·안전하지 않은 URL·중복·300자 넘는 요약을 버리고, 별도 판정(검증 LLM, 제목·URL 만)이 yes·partly·no 를 정해 no 를 뺀다. 응답을 저장하지 않는다. **기본 꺼짐** (`AI_EXTERNAL_LLM`) ([설명](external-knowledge.md)) |
 | findNoteLinks (제안) | **`links-hybrid-1`** (권장) | 3장 + 관계를 LLM 으로 보탠다 (`extract-hybrid-2` 의 관계와 같다) |
 | findNoteLinks (제안) | `links-det-1` | 3장. 규칙·구조 관계만 써서 경로가 거의 없다 |
-| extractFacts (제안) | `facts-llm-3` | 4장. LLM(사실 LLM, 기본 effort medium)이 노트에 쓰인 계산용 사실과 원문 구절을 고른다. quote 가 원문에 그대로 없거나 key 모양이 아니면 버림. 이미 쓰인 key 를 받아 맞춘다. 거절이면 사실 없음. 노트 원문·knownSubjects 로 캐시 |
+| extractFacts (제안) | `facts-llm-3` | 4장. LLM(사실 LLM, 기본 effort medium)이 노트에 쓰인 계산용 사실과 원문 구절을 고른다. quote 가 원문에 그대로 없거나 key 모양이 아니면 버림. 이미 쓰인 key 를 받아 맞춘다. 거절이면 사실 없음. 알고리즘·자료 구조·비용을 말하는 낱말이 하나도 없는 노트는 LLM 을 부르지 않고 사실 없음 (`CALC_TERMS`). 노트 원문·knownSubjects 로 캐시 |
 | deriveConclusions (제안) | `derive-rules-1` | 4장 R1·R2 규칙만 (결정적, LLM 없음) |
 | deriveConclusions (제안) | **`derive-sound-1`** (권장) | `derive-rules-1` + 규칙을 통과한 결론을 LLM(soundness LLM, effort medium)이 판정. 사실 추출과 prompt 가 달라 독립 |
 
