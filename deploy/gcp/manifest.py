@@ -6,6 +6,7 @@ import re
 MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 ROLES = {"relation", "facts", "explain", "verify", "sound"}
 OPTIONAL_ROLES = {"chat", "external", "concepts"}      # 챗봇·외부 지식·개념 LLM 모델. 없는 manifest 도 유효하고, 그러면 그 기능은 꺼진다 (host_driver 가 AI_CHAT_LLM=0·AI_EXTERNAL_LLM=0·AI_CONCEPTS_LLM=0 을 명시한다)
+MAX_INFLIGHT = 8                                       # runtime.maxInflight 상한. 컨테이너 CPU 1.5 에서 LLM 응답 대기가 대부분인 호출 기준
 FLAGS = {"relation", "explain", "verify"}
 OPTIONAL_FLAGS = {"chat", "external", "concepts"}      # true 이면 그 기능을 켠다. 켜려면 위 같은 이름의 모델·effort 가 manifest 에 고정되어 있어야 한다
 
@@ -31,7 +32,7 @@ def keys(value, expected, field, optional=()):
 
 def validate(m, host=None, revision=None):
     keys(m, {"schemaVersion", "kind", "releaseId", "sourceSha", "image", "bootstrapRevision", "configRevision",
-             "model", "profiles", "idf", "provider", "flags", "secrets", "tls", "cache"}, "manifest")
+             "model", "profiles", "idf", "provider", "flags", "secrets", "tls", "cache"}, "manifest", {"runtime"})
     if type(m["schemaVersion"]) is not int or m["schemaVersion"] != 1 or m["kind"] != "ai":
         raise ValueError("unsupported manifest")
     match(m["releaseId"], r"[a-z0-9][a-z0-9-]{0,62}", "releaseId")
@@ -81,6 +82,10 @@ def validate(m, host=None, revision=None):
     keys(m["tls"], {"serverName", "caSha256"}, "tls")
     match(m["tls"]["serverName"], r"[a-z0-9-]+\.[a-z0-9-]+\.c\.[a-z0-9-]+\.internal", "TLS SAN")
     match(m["tls"]["caSha256"], r"[0-9a-f]{64}", "CA hash")
+    if "runtime" in m:                                   # 없으면 host_driver 가 운영 시작값(동시 처리 1)을 쓴다
+        keys(m["runtime"], {"maxInflight"}, "runtime")
+        if type(m["runtime"]["maxInflight"]) is not int or not 1 <= m["runtime"]["maxInflight"] <= MAX_INFLIGHT:
+            raise ValueError("invalid maxInflight")
     if m["cache"] != {"responses": "disabled", "modelScope": "pinned-revision"}:
         raise ValueError("response caches must be disabled until user scope/retention contract is approved")
     if revision and m["bootstrapRevision"] != revision:

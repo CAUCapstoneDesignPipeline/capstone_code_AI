@@ -184,3 +184,15 @@ def test_concepts_llm_is_off_unless_the_manifest_turns_it_on(tmp_path, monkeypat
     assert env["off"]["AI_CONCEPTS_LLM"] == "0" and "AI_CONCEPTS_LLM_MODEL" not in env["off"]
     assert env["on"]["AI_CONCEPTS_LLM"] == "1" and env["on"]["AI_CONCEPTS_LLM_MODEL"] == "synthetic-concepts-1" and env["on"]["AI_CONCEPTS_LLM_EFFORT"] == "medium"
 
+
+
+def test_max_inflight_comes_from_the_manifest_or_stays_one(tmp_path, monkeypatch, tls):
+    env = {}
+    for name, runtime in (("default", None), ("five", {"maxInflight": 5})):
+        driver, m = material_driver(tmp_path / name, monkeypatch, tls)
+        (tmp_path / name).mkdir(exist_ok=True)
+        if runtime: m["runtime"] = runtime
+        driver.prepare(m)
+        env[name] = json.loads((tmp_path / name / "releases/r2/compose.json").read_bytes())["services"]["ai"]["environment"]
+    assert env["default"]["AI_MAX_INFLIGHT"] == "1"
+    assert env["five"]["AI_MAX_INFLIGHT"] == "5"

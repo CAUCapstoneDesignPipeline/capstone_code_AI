@@ -13,7 +13,7 @@ docker build -t capstone-ai --build-arg SOURCE_REVISION=$(git rev-parse HEAD) .
 - 의존성은 `uv.lock` 그대로 설치한다 (`uv sync --frozen --no-dev`). Python 3.11, non-root(uid 10001), 약 690 MB (대부분 Kiwi 형태소 모델).
 - 이미지에 **넣지 않는 것**: `data/`(노트·IDF·캐시), `.env`·API 키, 개발용 playground(`app/dev`). `.dockerignore` 가 허용 목록이다.
 - 임베딩 모델(e5)을 쓰려면 `--build-arg UV_EXTRAS="--extra embeddings"` (torch 포함, 이미지가 커진다). 기본은 넣지 않는다.
-- 운영 이미지의 시작값은 uvicorn worker 1개·`AI_MAX_INFLIGHT=1`이다. 초과 요청은 429 `AI_BUSY`로 거부한다. 컨테이너 CPU 1.5개·메모리 10 GiB는 실행 옵션/Compose에서 지정하며 Dockerfile만으로 강제되지 않는다.
+- 운영 이미지의 시작값은 uvicorn worker 1개·`AI_MAX_INFLIGHT=1`이다. 초과 요청은 429 `AI_BUSY`로 거부한다. GCP 호스트 도구는 release manifest의 선택 칸 `runtime.maxInflight`(1~8)을 이 값으로 넘기고, 칸이 없으면 1을 쓴다. BE는 분석 호출을 `capstone.ai.client.max-concurrent`개까지 동시에 보내고 챗봇 스트림은 따로 한 자리를 쓰므로, 이 값은 BE 동시 호출 수보다 하나 크게 둔다. 컨테이너 CPU 1.5개·메모리 10 GiB는 실행 옵션/Compose에서 지정하며 Dockerfile만으로 강제되지 않는다.
 - 로컬 개발은 `.env.example`의 동시성4와 코드의 미설정 기본8을 유지한다. 운영에서는 개발 환경 파일을 그대로 전달하지 않는다.
 - `HEALTHCHECK` 는 `/internal/v1/health/live` 를 서비스 토큰으로 부른다 (`deploy/healthcheck.py`).
 

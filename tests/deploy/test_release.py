@@ -364,3 +364,14 @@ def test_concepts_llm_is_an_optional_role_and_flag_too():
     with pytest.raises(ValueError):
         validate(bad)
 
+
+
+def test_runtime_max_inflight_is_optional_and_bounded():
+    assert validate(manifest())                                                        # 칸이 없으면 host_driver 가 1 을 쓴다
+    for value in (1, 5, 8):
+        m = manifest(); m["runtime"] = {"maxInflight": value}
+        assert validate(m)
+    for runtime in ({"maxInflight": 0}, {"maxInflight": 9}, {"maxInflight": "5"}, {"maxInflight": True}, {}, {"maxInflight": 5, "other": 1}):
+        m = manifest(); m["runtime"] = runtime
+        with pytest.raises(ValueError):
+            validate(m)
