@@ -176,10 +176,24 @@ def test_extractor_grounds_quotes_and_drops_invented(tmp_path):
 
 
 def test_extractor_refusal_means_no_facts(tmp_path):
-    got = FactExtractor(FakeLLM(error="refusal"), tmp_path).extract("n", 1, "body", "s")
+    got = FactExtractor(FakeLLM(error="refusal"), tmp_path).extract("n", 1, "힙 body", "s")
     assert got.facts == []
     with pytest.raises(LLMError):
-        FactExtractor(FakeLLM(error="timeout"), tmp_path / "x").extract("n", 1, "body", "s")
+        FactExtractor(FakeLLM(error="timeout"), tmp_path / "x").extract("n", 1, "힙 body", "s")
+
+
+def test_extractor_skips_notes_without_calculation_terms(tmp_path):
+    fake = FakeLLM({"facts": []})
+    ex = FactExtractor(fake, tmp_path)
+    # 알고리즘·자료 구조·비용을 말하지 않는 노트는 LLM 을 부르지 않는다 (다른 낱말 속 글자로 걸리지 않는다)
+    for body in ("# 프로젝트 관리\nProject Management Body of Knowledge 에 따르면 프로젝트는 일시적이다.",
+                 "primary key 와 트리거를 건다. research method."):
+        got = ex.extract("n", 1, body, "s")
+        assert got.facts == [] and got.dropped == {} and (got.provider, got.model) == (fake.provider, fake.model)
+    assert fake.calls == []
+    for body in ("다익스트라는 O(E log V)", "B-tree index", "Prim's algorithm", "union-find", "$\\Theta(n)$", "힙에 넣는다"):
+        ex.extract("n", 1, body, "s")
+    assert len(fake.calls) == 6
 
 
 def _sound_items():
