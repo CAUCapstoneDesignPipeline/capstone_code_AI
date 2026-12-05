@@ -234,6 +234,33 @@ def test_retry_once_without_cache_then_fail(tmp_path):
     assert summ["fail_reasons"]["llm_failed"] == 2                           # 멈추지 않고 실패로 기록
 
 
+def test_a_retry_that_raises_is_recorded_as_a_failure_and_the_run_goes_on(tmp_path):
+    """다시 시도한 호출이 LLMCallError 로 끝나도 회차가 멈추지 않는다. 토큰 상한을 넘은 것만 그대로 올라온다."""
+    from experiments.analogy.llm import BudgetExceeded, LLMCallError
+
+    class RetryRaises(FakeLLM):
+        def __init__(self, handler, error):
+            super().__init__(handler)
+            self.error = error
+
+        def call(self, provider, prompt, tag=None, cache=True):
+            if not cache:
+                self.calls.append({"tag": tag, "payload": None, "cache": cache, "prompt": prompt})
+                raise self.error
+            return super().call(provider, prompt, tag=tag, cache=cache)
+
+    handler = lambda t, p: None if t == "gen" else default_handler()(t, p)
+    segs, vecs = world()
+    llm = RetryRaises(handler, LLMCallError("빈 응답 (stop=max_tokens)"))
+    summ, saved = P.run_candidates(cfg_of(tmp_path), segs, vecs, tmp_path, GOLD, llm, tmp_path / "out", embed_fn, log=lambda *a: None)
+    assert summ["fail_reasons"]["llm_failed"] == 2 and {r["failure"] for r in saved[0]["directions"].values()} == {"llm_failed"}
+    assert [c["cache"] for c in llm.of("gen")] == [True, True, False, False]            # 두 질의 모두 한 번씩 다시 불렀다
+    calls = [json.loads(x) for x in (tmp_path / "out" / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [c["ok"] for c in calls if c["stage"] == "gen"] == [False, False]
+    with pytest.raises(BudgetExceeded):
+        P.run_candidates(cfg_of(tmp_path), segs, vecs, tmp_path, GOLD, RetryRaises(handler, BudgetExceeded("상한")), tmp_path / "o2", embed_fn, log=lambda *a: None)
+
+
 def test_budget_exceeded_propagates_and_saves(tmp_path, monkeypatch):
     class BudgetExceeded(Exception):
         pass

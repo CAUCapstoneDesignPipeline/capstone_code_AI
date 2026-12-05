@@ -270,9 +270,19 @@ class Caller:
             rs = self.llm.map([(PROVIDER, prompts[i], stage) for i in idx]) if idx else []
             for i, r in zip(idx, rs):
                 if not result_ok(r):
-                    r = self.llm.call(PROVIDER, prompts[i], tag=stage, cache=False)
+                    r = self.retry(stage, prompts[i])
                 self.log.add(stage, prompts[i], r, **extra)
                 on_result(i, r)
+
+    def retry(self, stage: str, prompt: str):
+        """다시 시도도 실패하면(LLMCallError 등) 회차를 멈추지 않고 실패 결과로 남긴다 (llm.map 과 같다). 토큰 상한을 넘은 것은 그대로 올린다."""
+        from experiments.analogy.llm import BudgetExceeded, Result
+        try:
+            return self.llm.call(PROVIDER, prompt, tag=stage, cache=False)
+        except BudgetExceeded:
+            raise
+        except Exception as e:                               # noqa: BLE001
+            return Result(error=str(e) or type(e).__name__, provider=PROVIDER, tag=stage)
 
 
 def fail_text(r) -> str:
