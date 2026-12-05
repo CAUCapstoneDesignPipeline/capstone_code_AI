@@ -26,8 +26,11 @@ from app.schemas.analogy import (AnalogyAnalog, AnalogyCard, AnalogyEvidence, An
                                  AnalogyRankingsRequest, AnalogyRankingsResponse, AnalogySegmentRequest, AnalogySegmentResponse,
                                  AnalogyUsage, AnalogyVerdict, AnalogyVerifyRequest, AnalogyVerifyResponse)
 from app.schemas.extract import ResponseMeta
+from app.services.analogy import mapping as mapping_service
+from app.services.analogy import verify as verify_service
 from app.services.analogy.client import Meter
 from app.services.analogy.hypotheses import write_hypothesis
+from app.services.analogy.mapping import Card, Evidence, MappingItem, Side
 from app.services.analogy.rank import Candidate, rank_candidates
 from app.services.analogy.segment import segment_note
 from app.services.reasoning import ReasoningProfile
@@ -205,7 +208,6 @@ def _same_slice(body: str, start: int, end: int, quote: str, field: str):
 
 
 def sides(req, docs):
-    from app.services.analogy.mapping import Side
     return tuple(Side(topic_name(docs[p.noteId.lower()]), tuple(p.headingPath), p.quote) for p in (req.a, req.b))
 
 
@@ -233,11 +235,10 @@ async def mappings(request: Request):
     meter = Meter(llm)
 
     def work():
-        from app.services.analogy.mapping import write_card         # 속은 다른 모듈이다. 준비되지 않았으면 여기까지 오지 않고 503 이다
         a, b = sides(req, docs)
         try:
-            return write_card(meter.complete, a, b)
-        except ValueError:                                  # 모델 출력이 깨졌다
+            return mapping_service.write_card(meter.complete, a, b)
+        except ValueError:                                  # 모델 출력에서 JSON 객체를 읽지 못했다 (모양만 어긋난 것은 status=none · invalid_format 으로 온다)
             raise AiError("INVALID_MODEL_OUTPUT")
 
     out = await run(request, profile, work)
@@ -283,12 +284,11 @@ def check_card(req):
             _same_slice(p.quote, e.startOffset - p.startOffset, e.endOffset - p.startOffset, e.quote, f)
 
 
-def verdict_of(value, reason):
-    """검사 단계의 판정 하나 → (outcome, reason). 판정이 글이면 이유는 따로 받고, 객체(.outcome · .reason)이면 거기서 읽는다."""
-    outcome, why = (value, reason) if isinstance(value, str) else (getattr(value, "outcome", None), getattr(value, "reason", None))
-    if outcome not in OUTCOMES or (why is not None and not isinstance(why, str)):
+def verdict_of(outcome, reason):
+    """검사 단계의 판정 하나 → (outcome, reason). 판정 값이 셋 밖이면 출력 오류다."""
+    if outcome not in OUTCOMES or not isinstance(reason, str):
         raise AiError("INVALID_MODEL_OUTPUT")
-    return outcome, (why or NO_REASON)[:500]
+    return outcome, (reason or NO_REASON)[:500]
 
 
 @router.post("/verifications/analogies", response_model=AnalogyVerifyResponse, operation_id="verifyAnalogyMapping")
@@ -302,8 +302,6 @@ async def verify(request: Request):
     meter = Meter(llm)
 
     def work():
-        from app.services.analogy.mapping import Card, Evidence, MappingItem
-        from app.services.analogy.verify import verify_card
         a, b = sides(req, docs)
 
         def rel(p, e):
@@ -312,18 +310,18 @@ async def verify(request: Request):
         card = Card(req.card.idea, tuple(MappingItem(it.aItem, it.bItem, rel(req.a, it.aEvidence), rel(req.b, it.bEvidence))
                                          for it in req.card.items), req.card.difference)
         try:
-            return verify_card(meter.complete, a, b, card)
+            return verify_service.verify_card(meter.complete, a, b, card)
         except ValueError:                                  # 모델 출력이 깨졌다
             raise AiError("INVALID_MODEL_OUTPUT")
 
     out = await run(request, profile, work)
     check_independence(meter.model, req.generationProvenance)       # 제공자가 알려 준 실제 모델 id 로도 본다
-    idea = verdict_of(out.idea_verdict, getattr(out, "idea_reason", None))
-    diff = verdict_of(out.difference_verdict, getattr(out, "difference_reason", None))
-    reasons = tuple(getattr(out, "item_reasons", None) or ())
+    idea = verdict_of(out.idea_verdict, out.idea_reason)
+    diff = verdict_of(out.difference_verdict, out.difference_reason)
     if len(out.item_verdicts) != len(req.card.items):
         raise AiError("INVALID_MODEL_OUTPUT")
-    items = [verdict_of(v, reasons[i] if i < len(reasons) else None) for i, v in enumerate(out.item_verdicts)]
+    reasons = (*out.item_reasons, *[""] * len(out.item_verdicts))        # 이유가 모자라면 빈 글로 본다 (아래에서 기본 문구로 바꾼다)
+    items = [verdict_of(v, r) for v, r in zip(out.item_verdicts, reasons)]
     outcomes = [idea[0], diff[0], *(o for o, _ in items)]
     overall = "fail" if "fail" in outcomes else "pass" if all(o == "pass" for o in outcomes) else "uncertain"
     if out.overall != overall:                              # 계약: 모두 pass 일 때만 pass, 하나라도 fail 이면 fail, 그 밖은 uncertain
