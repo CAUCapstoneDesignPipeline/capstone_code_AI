@@ -1,16 +1,14 @@
 """비슷한 개념 추천 다섯 operation: 꺼져 있을 때(계약대로 503, readiness 그대로), 켜졌을 때의 성공·동시 호출·부분 실패·오류 종류, 요청 제한, profile 불일치.
 
-LLM 은 가짜(FakeLLM)로 바꾼다. 대응 작성·검사의 속(app.services.analogy.mapping · verify)은 다른 작업자의 파일이라 함수만 가짜로 바꾼다
-(모듈이 아직 없으면 같은 이름의 가짜 모듈을 sys.modules 에 넣는다).
+LLM 은 가짜(FakeLLM)로 바꾼다. 대응 작성·검사의 속(app.services.analogy.mapping · verify)은 따로 시험하므로(tests/services) 여기서는
+write_card · verify_card 를 가짜로 바꿔 엔드포인트가 그 결과를 응답으로 옮기는 것만 본다. 진짜 서비스로 이어 보는 시험은 test_analogy_flow.py 에 있다.
 """
 
 import hashlib
 import json
-import sys
 import threading
-import types
+import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -157,10 +155,10 @@ def verify_req(**over):
     return {**body_of(VERIFY), **PAIR, "card": sample_card(), "generationProvenance": [dict(STAMP)], **over}
 
 
-# ---- 대응 작성·검사 모듈 (다른 작업자의 파일) 대신 쓰는 가짜 ----
+# ---- 대응 작성·검사 서비스의 함수를 가짜로 바꾸기 ----
 
 class Patched:
-    """모듈을 그대로 읽게 하되, 속성을 바꾸면 monkeypatch 로 바꿔 시험이 끝나면 되돌린다 (진짜 모듈이 있을 때 다른 시험에 새지 않게)."""
+    """모듈을 그대로 읽게 하되, 속성을 바꾸면 monkeypatch 로 바꿔 시험이 끝나면 되돌린다 (다른 시험에 새지 않게)."""
 
     def __init__(self, module, monkeypatch):
         object.__setattr__(self, "_module", module)
@@ -175,57 +173,10 @@ class Patched:
 
 @pytest.fixture
 def analogy_modules(monkeypatch):
-    """app.services.analogy.mapping · verify 를 돌려준다. 없으면 인터페이스대로 만든 가짜 모듈을 넣는다. 응답 stamp 의 코드 hash 는 파일이 없어도 되게 고정한다."""
+    """app.services.analogy.mapping · verify. 속성을 바꾸면 시험이 끝날 때 되돌아간다. 응답 stamp 의 코드 hash 는 고정한다."""
+    import app.services.analogy.mapping as mapping
+    import app.services.analogy.verify as verify
     monkeypatch.setattr("app.services.reasoning.code_revision", lambda *files: "0123456789ab")
-    try:
-        import app.services.analogy.mapping as mapping
-        import app.services.analogy.verify as verify
-    except ImportError:
-        mapping, verify = types.ModuleType("app.services.analogy.mapping"), types.ModuleType("app.services.analogy.verify")
-
-        @dataclass(frozen=True)
-        class Side:
-            topic: str
-            heading_path: tuple
-            quote: str
-
-        @dataclass(frozen=True)
-        class Evidence:
-            start: int
-            end: int
-            text: str
-
-        @dataclass(frozen=True)
-        class MappingItem:
-            a_item: str
-            b_item: str
-            a_evidence: Evidence
-            b_evidence: Evidence
-
-        @dataclass(frozen=True)
-        class Card:
-            idea: str
-            items: tuple
-            difference: str
-
-        @dataclass(frozen=True)
-        class MappingOutcome:
-            card: object
-            none_reason: object
-            dropped_items: int
-
-        @dataclass(frozen=True)
-        class VerifyOutcome:
-            overall: str
-            idea_verdict: str
-            difference_verdict: str
-            item_verdicts: tuple
-
-        for cls in (Side, Evidence, MappingItem, Card, MappingOutcome):
-            setattr(mapping, cls.__name__, cls)
-        verify.VerifyOutcome = VerifyOutcome
-        monkeypatch.setitem(sys.modules, "app.services.analogy.mapping", mapping)
-        monkeypatch.setitem(sys.modules, "app.services.analogy.verify", verify)
     return Patched(mapping, monkeypatch), Patched(verify, monkeypatch)
 
 
@@ -816,14 +767,8 @@ def test_verify_maps_the_verdicts_to_the_cards_item_refs(analogy_modules):
 
 
 def test_verify_carries_the_reasons_the_check_step_gives(analogy_modules):
-    mapping, verify = analogy_modules
-    out = verify_outcome(verify, "pass", idea_reason="발상이 같다", difference_reason="차이가 적혀 있다", item_reasons=("가", "나", "다")) \
-        if "idea_reason" in getattr(verify.VerifyOutcome, "__dataclass_fields__", {}) else None
-    if out is None:                                                                   # 이유 칸이 없는 인터페이스: 이유를 줄 수 있는 객체로 같은 경로를 시험한다
-        class Out:
-            overall, idea_verdict, difference_verdict, item_verdicts = "pass", "pass", "pass", ("pass", "pass", "pass")
-            idea_reason, difference_reason, item_reasons = "발상이 같다", "차이가 적혀 있다", ("가", "나", "다")
-        out = Out()
+    _, verify = analogy_modules
+    out = verify_outcome(verify, "pass", idea_reason="발상이 같다", difference_reason="차이가 적혀 있다", item_reasons=("가", "나", "다"))
     verify.verify_card = lambda complete, a, b, card: out
     with TestClient(make(verify=FakeLLM())) as c:
         d = post(c, PATHS[VERIFY], verify_req()).json()
