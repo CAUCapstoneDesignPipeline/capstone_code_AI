@@ -1,6 +1,7 @@
 """비슷한 개념 추천의 대응 작성: 근거 위치(UTF-16·NFC·공백·줄·제목 줄·이스케이프를 빠뜨린 근거), 카드 규칙, 깨진 출력, 지시문 (가짜 complete)."""
 
 import json
+import re
 import unicodedata
 
 import pytest
@@ -451,6 +452,40 @@ def test_evidence_inside_tricky_paragraph_is_found():
             {"a_item": "나눗셈", "b_item": "time quantum", "a_evidence": '\\frac{a}{b} 로 "나눈다".', "b_evidence": ROWS[2]["b_evidence"]}]
     out = run(card_json(rows), a=Side("수학", (), tricky))
     assert [i.a_evidence.text for i in out.card.items] == ['함수는 {"card": null} 을 돌려준다.', '\\frac{a}{b} 로 "나눈다".']
+
+
+def test_the_writer_is_told_what_the_checker_and_the_program_enforce():
+    """작성 지시문이 허용한 것을 검사 지시문이나 프로그램이 떨어뜨리면 카드를 잃는다."""
+    writer, checker = prompts.MAPPING_PROMPT, prompts.VERIFY_PROMPT
+    assert "한쪽에 무엇이 없다는 주장은 쓰지 않는다" in writer and "확인했을 때만 쓴다" not in writer       # 검사는 원문이 직접 말하지 않은 부재 주장을 fail 로 본다
+    assert "부재 주장인데 원문이 그 부재를 직접 말하지 않는다" in checker
+    assert "`[글](주소)`까지 글자 그대로 옮기거나, 링크에 걸치지 않는 연속된 부분만 인용한다" in writer
+    assert "제목 줄은 근거로 쓰지 않는다" in writer
+
+
+def test_a_link_must_be_copied_whole_or_avoided():
+    quote = "자세한 규칙은 [혼잡 제어 문서](https://example.com/cc)에 있고 창 크기를 절반으로 줄인다."
+    assert locate(quote, "자세한 규칙은 [혼잡 제어 문서](https://example.com/cc)에 있고").start == 0
+    assert locate(quote, "창 크기를 절반으로 줄인다.") is not None and locate(quote, "혼잡 제어 문서") is not None
+    assert locate(quote, "자세한 규칙은 [혼잡 제어 문서]에 있고") is None and locate(quote, "자세한 규칙은 혼잡 제어 문서에 있고") is None
+
+
+def example_rows(template: str) -> list[tuple[str, str]]:
+    """검사 지시문 예시의 행마다 (a_evidence, b_evidence)."""
+    start = template.index("card:\n- idea")
+    block = template[start:template.index("\n\n출력:", start)]
+    return re.findall(r'^- m\d: .*?a_evidence "([^"]+)", b_evidence "([^"]+)"$', block, re.M)
+
+
+def test_the_checkers_example_card_is_one_the_writer_step_could_produce():
+    """양쪽 근거 구간이 같은 두 행은 대응 작성에서 하나로 합쳐지므로 검사에 오지 않는다. 예시의 근거는 예시 문단에 그대로 있다."""
+    rows = example_rows(prompts.VERIFY_PROMPT)
+    assert len(rows) == 3 and len(set(rows)) == 3
+    t = prompts.VERIFY_PROMPT
+    a_text = t[t.index("a(건축 구조, 철근 콘크리트)의 text:\n"):].split("\n")[1].replace("\\n", "\n")
+    b_text = t[t.index("b(인체 생리학, 뼈의 구성)의 text:\n"):].split("\n")[1].replace("\\n", "\n")
+    for a_ev, b_ev in rows:
+        assert locate(a_text, a_ev).text == a_ev and locate(b_text, b_ev).text == b_ev
 
 
 @pytest.mark.parametrize("template", [prompts.MAPPING_PROMPT, prompts.VERIFY_PROMPT])
