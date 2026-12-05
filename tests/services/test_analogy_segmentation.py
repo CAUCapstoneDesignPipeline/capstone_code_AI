@@ -1,6 +1,12 @@
-"""비슷한 개념 추천의 문단 분할: 계약의 예시, 코드 펜스 안의 '#', 제목 없는 노트, 한도를 넘는 블록과 한 줄, 80자 미만, 긴 제목, UTF-16 위치."""
+"""비슷한 개념 추천의 문단 분할: 계약의 예시, 코드 펜스 안의 '#', 제목 없는 노트, 한도를 넘는 블록과 한 줄, 80자 미만, 긴 제목, UTF-16 위치,
+표 구분선·frontmatter·닫는 '#' 판정, 아주 긴 줄에서도 바로 끝나는가."""
 
-from app.services.analogy.segment import EMBED_LIMIT, MIN_CHARS, nonspace, segment_note
+import re
+import time
+
+import pytest
+
+from app.services.analogy.segment import _TABLE_SEP, EMBED_LIMIT, MIN_CHARS, clean_line, heading, nonspace, segment_note
 
 L80 = "가" * 85                                     # 공백을 뺀 글자가 80자를 넘는 한 줄
 EXAMPLE = ("# 이더넷 🧵\n\n## 프레임 길이 상한\n\n"
@@ -211,3 +217,111 @@ def test_the_cleaned_text_is_nfc_even_when_removing_markup_joins_jamo():
     assert unicodedata.normalize("NFC", body) == body
     p, = check_invariants(body, segment_note(body)).paragraphs
     assert unicodedata.normalize("NFC", p.text) == p.text and p.text.startswith("가") and "<br>" in p.quote
+
+
+# ---------------------------------------------------------------- 표 구분선
+
+OLD_TABLE_SEP = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$")       # 고치기 전의 식. 짧은 줄에서만 쓴다 (긴 줄에서는 지수 시간이 걸린다)
+TABLE_RULES = ["---", "|---|", "| --- | --- |", "|:---|---:|:---:|", "--- | ---", "  | ---- | ----- |  ", ":---", "---:", "|---", "---|", "\t|\t---\t|\t---\t|",
+               "--- ---", "---:---", "---::---", "| --- --- |", "------", "---|---", "\u00a0---\u00a0|\u3000---", "---  :---:  ---"]
+NOT_TABLE_RULES = ["", " ", "--", "| -- |", "- - -", "***", "___", "---> 다음", "--- a", "| --- | x |", "||---", "---||---", "|| --- |", "---| |---", "---:::---", ": ---", "--- :",
+                   "| :-: |", "--:--", "가---", "---가", "# ---", "--- # ---", "<!-- --- -->", "- ---", "+---+", "=== ==="]
+
+
+@pytest.mark.parametrize("line", TABLE_RULES)
+def test_table_rules_are_recognized(line):
+    assert _TABLE_SEP.match(line) and OLD_TABLE_SEP.match(line) and clean_line(line) == ""
+
+
+@pytest.mark.parametrize("line", NOT_TABLE_RULES)
+def test_lines_that_are_not_table_rules(line):
+    assert not _TABLE_SEP.match(line) and not OLD_TABLE_SEP.match(line)
+
+
+def test_the_table_rule_judgement_is_the_same_as_before_on_every_short_line():
+    """식을 바꿔도 표 구분선으로 보던 줄과 아니던 줄이 그대로다: 다섯 글자로 만든 길이 8 이하의 모든 줄."""
+    import itertools
+    for n in range(9):
+        for t in itertools.product("-:| a", repeat=n):
+            line = "".join(t)
+            assert bool(_TABLE_SEP.match(line)) == bool(OLD_TABLE_SEP.match(line)), line
+
+
+@pytest.mark.parametrize("line", ["-" * 200 + "> 다음", "| " + "--- | " * 200 + "x", "---   " * 5000 + "x", "---:" * 5000 + "x", " " * 20000 + "-" * 20000 + " " * 20000 + "x",
+                                  "---: | :" * 5000 + "--"])
+def test_a_long_run_of_hyphens_that_is_not_a_table_rule_ends_at_once(line):
+    """고치기 전의 식은 하이픈 하나마다 약 1.5배 느려져 200개면 끝나지 않았다 (정규식이 도는 동안 서버 전체가 멈춘다)."""
+    t0 = time.perf_counter()
+    assert not _TABLE_SEP.match(line)
+    body = f"# 제목\n\n{line}\n{L80}\n"
+    seg = segment_note(body)
+    assert time.perf_counter() - t0 < 0.5
+    assert check_invariants(body, seg).paragraphs
+
+
+@pytest.mark.parametrize("line", ["# a" + " " * 50000 + "x", "# " + "# " * 25000 + "x", "[" * 50000, "[a](" * 12500, "[a]" * 16000 + "(", "<a" * 25000, "</b " * 12000,
+                                  "![" * 25000, "![a](" * 10000, "![a][" * 10000, "data:" * 10000])
+def test_a_very_long_line_takes_time_in_proportion_to_its_length(line):
+    """한 줄 5만 자에서 제목·링크·그림·HTML 정리가 줄 길이의 제곱만큼 걸리지 않는다 (고치기 전에는 수 초)."""
+    t0 = time.perf_counter()
+    seg = segment_note(f"# 제목\n\n{L80}\n{line}\n")
+    assert time.perf_counter() - t0 < 0.5
+    check_invariants(f"# 제목\n\n{L80}\n{line}\n", seg)
+
+
+def test_cleaning_gives_the_same_text_as_the_regular_expressions_it_replaced():
+    """링크·그림·HTML 태그를 한 번 훑어 지우는 함수가 예전 정규식과 같은 글을 낸다."""
+    img = re.compile(r"!\[[^\]]*\]\([^)]*\)|!\[[^\]]*\]\[[^\]]*\]")
+    link = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+    html = re.compile(r"</?[A-Za-z][^>\n]*>")
+
+    def old(line):
+        return html.sub("", link.sub(r"\1", img.sub("", line))).rstrip()
+
+    import random
+    rng = random.Random(3)
+    tokens = ["[", "]", "(", ")", "![", "](", "][", "<", ">", "</", "/", "a", "Z", " ", "가", "!", "1", "x y"]
+    for _ in range(20000):
+        line = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 14)))
+        if not re.fullmatch(r"\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*", old(line)):
+            assert clean_line(line) == old(line), line
+    assert clean_line("가 [링크 [안쪽](u) 와 ![그림][ref] <b>굵게</b> </i> < b> <1> a<b") == "가 링크 [안쪽 와  굵게  < b> <1> a<b"
+
+
+# ---------------------------------------------------------------- frontmatter
+
+def test_front_matter_needs_a_key_line():
+    """첫 줄이 구분선이고 뒤에 구분선이 또 있어도, 그 사이에 'key:' 줄이 없으면 본문이다 (응답에서 사라지지 않는다)."""
+    between = f"{L80}\n\n둘째 줄도 본문이다 {L80}"
+    seg = segment_note(f"---\n{between}\n---\n\n# 제목\n\n{L80}\n")
+    assert [p.heading_path for p in seg.paragraphs] == [(), ("제목",)]
+    assert seg.paragraphs[0].text == between and (seg.paragraphs[0].start_line, seg.paragraphs[0].end_line) == (2, 5)
+    check_invariants(f"---\n{between}\n---\n\n# 제목\n\n{L80}\n", seg)
+    for fm in ("title: 노트", "tags:\n  - a\n  - b", "제목: 한글 키", "date created: 2026-01-01\naliases: []", "키만:"):
+        seg = segment_note(f"---\n{fm}\n{L80}\n---\n# 제목\n\n{L80}\n")
+        assert [(p.heading_path, p.start_line) for p in seg.paragraphs] == [(("제목",), fm.count("\n") + 5)], fm
+    for body in ("여기서 중요한 점: 문장 안의 쌍점", "  들여쓴: 줄", "- 목록: 항목", "# 제목: 아님", "http://example.com/a", ": 값만"):
+        seg = segment_note(f"---\n{body}\n{L80}\n---\n# 제목\n\n{L80}\n")
+        assert len(seg.paragraphs) == 2 and L80 in seg.paragraphs[0].text and seg.paragraphs[0].start_line <= 3, body     # 구분선 사이의 줄이 본문으로 남는다
+
+
+def test_a_short_block_between_two_rules_is_counted_as_excluded_not_lost():
+    seg = segment_note(f"---\n짧은 본문\n---\n\n# 제목\n\n{L80}\n")
+    assert [p.heading_path for p in seg.paragraphs] == [("제목",)] and seg.short == 1
+
+
+# ---------------------------------------------------------------- 제목 줄
+
+@pytest.mark.parametrize("line, want", [
+    ("# C#", (1, "C#")), ("## F# 과 C#", (2, "F# 과 C#")), ("# 제목 #", (1, "제목")), ("### 제목 ###   ", (3, "제목")), ("# 제목 ##########", (1, "제목")),
+    ("# 제목#", (1, "제목#")), ("# a # b", (1, "a # b")), ("# a # #", (1, "a #")), ("# #", (1, "")), ("#", (1, "")), ("###### ", (6, "")), ("#\t탭 뒤", (1, "탭 뒤")),
+    ("   # 세 칸 들여쓰기", (1, "세 칸 들여쓰기")), ("    # 네 칸은 코드", None), ("#해시태그", None), ("####### 일곱", None), ("본문 # 아님", None), ("", None),
+])
+def test_heading_lines_and_closing_hashes(line, want):
+    """닫는 '#' 은 앞에 공백이 있을 때만 닫는 표시다 (CommonMark). '# C#' 의 제목이 'C' 가 되지 않는다."""
+    assert heading(line) == want
+
+
+def test_a_title_that_ends_with_a_hash_keeps_it_in_the_path():
+    seg = segment_note(f"# C#\n\n## 값 형식 ##\n\n{L80}\n")
+    assert [p.heading_path for p in seg.paragraphs] == [("C#", "값 형식")] and seg.paragraphs[0].embedding_text.startswith("C# > 값 형식\n")

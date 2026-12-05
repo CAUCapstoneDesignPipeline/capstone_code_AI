@@ -154,7 +154,8 @@ _LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 _HTML = re.compile(r"</?[A-Za-z][^>\n]*>")
 _URL = re.compile(r"https?://\S+")
 _OPAQUE = re.compile(r"[A-Za-z0-9+/=_-]{60,}")
-_TABLE_SEP = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$")
+# 판정은 예전 식(^\s*\|?(?:\s*:?-{3,}:?\s*\|?)+\s*$)과 같다. 예전 식은 하이픈이 길게 이어진 뒤 다른 글자가 오는 줄에서 지수 시간이 걸렸다
+_TABLE_SEP = re.compile(r"^\s*(?:\|\s*)?:?-{3,}(?:(?::?\s*\|\s*:?|:?\s+:?|::?)-{3,})*:?\s*(?:\|\s*)?$")
 _HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$|^ {0,3}(#{1,6})[ \t]*$")
 _FENCE_LINE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 
