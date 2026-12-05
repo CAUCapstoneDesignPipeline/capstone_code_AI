@@ -5,10 +5,11 @@ import re
 
 MODEL_REVISION = "5617a9f61b028005a4858fdac845db406aefb181"
 ROLES = {"relation", "facts", "explain", "verify", "sound"}
-OPTIONAL_ROLES = {"chat", "external", "concepts"}      # 챗봇·외부 지식·개념 LLM 모델. 없는 manifest 도 유효하고, 그러면 그 기능은 꺼진다 (host_driver 가 AI_CHAT_LLM=0·AI_EXTERNAL_LLM=0·AI_CONCEPTS_LLM=0 을 명시한다)
+ANALOGY_ROLES = {"analogy_hypotheses", "analogy_rank", "analogy_map", "analogy_verify"}   # 비슷한 개념 추천의 LLM 단계 (가상 대응·고르기·대응 작성·검사)
+OPTIONAL_ROLES = {"chat", "external", "concepts"} | ANALOGY_ROLES   # 챗봇·외부 지식·개념 LLM·비슷한 개념 추천 모델. 없는 manifest 도 유효하고, 그러면 그 기능은 꺼진다 (host_driver 가 AI_CHAT_LLM=0·AI_EXTERNAL_LLM=0·AI_CONCEPTS_LLM=0·AI_ANALOGY_LLM=0 을 명시한다)
 MAX_INFLIGHT = 8                                       # runtime.maxInflight 상한. 컨테이너 CPU 1.5 에서 LLM 응답 대기가 대부분인 호출 기준
 FLAGS = {"relation", "explain", "verify"}
-OPTIONAL_FLAGS = {"chat", "external", "concepts"}      # true 이면 그 기능을 켠다. 켜려면 위 같은 이름의 모델·effort 가 manifest 에 고정되어 있어야 한다
+OPTIONAL_FLAGS = {"chat", "external", "concepts", "analogy"}   # true 이면 그 기능을 켠다. 켜려면 같은 이름의 모델·effort (analogy 는 ANALOGY_ROLES 네 개 전부)가 manifest 에 고정되어 있어야 한다
 
 
 def canonical(value):
@@ -73,9 +74,15 @@ def validate(m, host=None, revision=None):
     keys(m["flags"], FLAGS, "flags", OPTIONAL_FLAGS)
     if any(type(v) is not bool for v in m["flags"].values()):
         raise ValueError("flags must be booleans")
-    for optional in sorted(OPTIONAL_FLAGS):
+    for optional in sorted(OPTIONAL_FLAGS - {"analogy"}):
         if m["flags"].get(optional) and optional not in m["provider"]["models"]:
             raise ValueError(f"{optional} flag requires a pinned {optional} model and effort")
+    if m["flags"].get("analogy"):
+        models = m["provider"]["models"]
+        if not ANALOGY_ROLES <= set(models):
+            raise ValueError("analogy flag requires pinned analogy_hypotheses, analogy_rank, analogy_map and analogy_verify models and efforts")
+        if models["analogy_map"] == models["analogy_verify"]:
+            raise ValueError("analogy verification model must differ from the analogy mapping model")
     keys(m["secrets"], {"serviceToken", "providerKey", "tlsBundle"}, "secrets")
     for value in m["secrets"].values():
         match(value, r"projects/[a-z0-9-]+/secrets/[a-zA-Z0-9_-]+/versions/[1-9][0-9]*", "secret version")
