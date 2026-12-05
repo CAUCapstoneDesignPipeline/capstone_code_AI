@@ -1,6 +1,7 @@
 """비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·토큰 사용량·오류 종류, 요청 안의 호출 세기(Meter), JSON 뽑기."""
 
 import threading
+import time
 from types import SimpleNamespace as NS
 
 import anthropic
@@ -8,7 +9,7 @@ import httpx
 import pytest
 
 from app.services.analogy.client import AnalogyLLM, Completion, Meter
-from app.services.analogy.llm_json import extract_json, render_prompt
+from app.services.analogy.llm_json import extract_json, extract_object, has_lone_surrogate, render_prompt
 from app.services.llm import LLMConfig, LLMError
 
 
@@ -141,6 +142,48 @@ def test_extract_json_prefers_fenced_json_and_ignores_noise():
     assert extract_json('```json\n{"a": 2}\n```\n{"a": 3}') == {"a": 2}
     assert extract_json('{"broken": ') is None and extract_json("") is None and extract_json("글뿐") is None
     assert extract_json('[1, {"a": 4}]') == [1, {"a": 4}]
+
+
+def test_extract_json_takes_the_whole_text_first_and_looks_past_a_broken_brace():
+    whole = '{"a": "```json\\n{\\"b\\": 1}\\n```"}'
+    assert extract_json(whole) == {"a": '```json\n{"b": 1}\n```'}                 # 글 전체가 JSON 이면 그 안의 코드 블록 글을 뒤지지 않는다
+    assert extract_json('  \n{"a": 5}\n') == {"a": 5}
+    assert extract_json('예: {a: 깨짐} 답: {"a": 6}') == {"a": 6}
+    assert extract_json('"문자열"') is None and extract_json("3") is None and extract_json("null") is None
+
+
+@pytest.mark.parametrize("deep", ["[" * 5000, "{\"a\": " * 5000, "[" * 5000 + "]" * 5000, "[1, " * 50000, '답: {"a": ' + "[" * 3000 + '} 뒤 {"b": 1}'])
+def test_deeply_nested_output_is_broken_json_not_a_crash_or_a_stall(deep):
+    """파이썬 3.11 의 json 은 깊은 중첩에서 RecursionError 를 내고, 열린 괄호마다 다시 읽으면 글 길이의 제곱만큼 걸린다. 읽지 못한 JSON 으로 바로 끝낸다."""
+    t0 = time.perf_counter()
+    assert extract_json(deep) is None
+    with pytest.raises(ValueError):
+        extract_object(deep)
+    assert time.perf_counter() - t0 < 1.0
+
+
+def test_ordinary_nesting_is_read_and_a_recursion_error_from_json_is_caught(monkeypatch):
+    nested = "[" * 150 + "1" + "]" * 150
+    assert extract_json(f'{{"a": {nested}}}')["a"][0][0] is not None
+
+    def boom(*a, **k):
+        raise RecursionError("maximum recursion depth exceeded")
+    monkeypatch.setattr("app.services.analogy.llm_json.json.loads", boom)
+    monkeypatch.setattr("app.services.analogy.llm_json.json.JSONDecoder.raw_decode", boom)
+    assert extract_json('{"a": 1}') is None
+
+
+def test_extract_object_wants_one_json_object():
+    assert extract_object('결과: {"card": null}') == {"card": None}
+    for bad in ('[{"card": null}]', '```json\n[{"card": null}]\n```', "글뿐", "", None, 3, b'{"a": 1}'):
+        with pytest.raises(ValueError):
+            extract_object(bad)
+
+
+def test_lone_surrogates_are_noticed():
+    import json
+    assert has_lone_surrogate(json.loads('"\\ud83d"')) and has_lone_surrogate("앞\udc00뒤")
+    assert not has_lone_surrogate(json.loads('"\\ud83d\\ude00"')) and not has_lone_surrogate("😀 한글")
 
 
 def test_render_prompt_fills_the_last_placeholder_only_and_keeps_input_text_literal():

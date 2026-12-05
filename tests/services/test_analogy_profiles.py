@@ -102,11 +102,35 @@ def test_the_extract_profiles_are_the_eleven_that_were_there():
                                                "extract-student-decisions-pairs-1"])
 
 
-@pytest.mark.parametrize("pid", ["analogy-segment-1", "analogy-hypotheses-llm-1", "analogy-rank-llm-1"])
+@pytest.mark.parametrize("pid", IDS)
 def test_the_files_a_profile_hashes_exist_and_the_hash_follows_their_content(pid):
     p = REASONING_PROFILES[pid]
-    assert all((APP / "services" / f).is_file() for f in p.files)
+    assert all((APP / "services" / f).is_file() for f in p.files) and len(set(p.files)) == len(p.files)
     assert len(p.revision) == 12 and p.revision == REASONING_PROFILES[pid].revision
+
+
+def analogy_imports(name: str, seen=None) -> set[str]:
+    """app/services/analogy/<name>.py 가 직접·간접으로 가져다 쓰는 같은 패키지의 모듈 (제공자 호출 client 는 방법이 아니라 뺀다)."""
+    seen = set() if seen is None else seen
+    for node in ast.walk(ast.parse((APP / "services/analogy" / f"{name}.py").read_text(encoding="utf-8"))):
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            mods = [node.module] if node.module else [a.name for a in node.names]
+            for m in mods:
+                if m != "client" and m not in seen:
+                    seen.add(m)
+                    analogy_imports(m, seen)
+    return seen
+
+
+@pytest.mark.parametrize("pid, entry", [("analogy-segment-1", "segment"), ("analogy-hypotheses-llm-1", "hypotheses"), ("analogy-rank-llm-1", "rank"),
+                                        ("analogy-map-llm-1", "mapping"), ("analogy-verify-llm-1", "verify")])
+def test_a_profile_hashes_every_analogy_module_its_step_uses(pid, entry):
+    """단계가 가져다 쓰는 모듈을 고쳤는데 modelRevision 이 그대로면 BE 가 다른 결과임을 알 수 없다."""
+    files = REASONING_PROFILES[pid].files
+    used = {entry} | analogy_imports(entry)
+    assert {f"analogy/{m}.py" for m in used} <= set(files), (pid, sorted(used))
+    if "segment" in used:                                    # 문단 분할은 코드 블록 찾기를 concepts/markdown.py 에서 가져다 쓴다
+        assert "concepts/markdown.py" in files
 
 
 def test_the_existing_profiles_hash_none_of_the_new_files():

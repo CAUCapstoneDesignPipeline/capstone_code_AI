@@ -8,7 +8,11 @@
 전체 판정은 모델에 묻지 않고 계약대로 여기서 정한다: 모두 pass 면 pass, 하나라도 fail 이면 fail, 그 밖은 uncertain.
 모델이 전체를 pass 라고 덧붙여도 쓰지 않는다.
 
-모델 출력이 JSON 객체가 아니거나, 항목 판정의 수·이름이 카드와 다르거나, 판정 값이 셋 밖이거나, 이유가 비면 ValueError 다.
+항목 판정은 행 이름(ref)으로 카드의 행에 맞춘다. 이름은 대소문자와 구분 기호를 무시하고 견준다 ("M1", "m-1" 도 m1 이다).
+행 수가 카드와 같고 이름이 하나도 없으면 적힌 순서대로 맞춘다.
+
+모델 출력이 JSON 객체가 아니거나, 항목 판정의 수가 카드와 다르거나, 이름이 카드의 행과 하나씩 맞지 않거나,
+판정 값이 셋 밖이거나, 이유가 비면 ValueError 다.
 """
 
 from dataclasses import dataclass
@@ -66,20 +70,29 @@ def _verdict(raw, what: str) -> tuple[str, str]:
     return verdict.strip().lower(), " ".join(reason.split())[:REASON_MAX].rstrip()
 
 
+def _ref_key(ref) -> str:
+    """행 이름을 견줄 모양으로: 글자와 숫자만, 소문자. 이름이 없으면(칸이 없거나 null·빈 글) 빈 글."""
+    if ref is None:
+        return ""
+    if not isinstance(ref, str):
+        raise ValueError("item verdict ref is not a string")
+    return "".join(ch for ch in ref if ch.isalnum()).lower()
+
+
 def read_verdicts(data: dict, card: Card) -> VerifyOutcome:
     """모델이 낸 JSON 객체를 카드와 맞춰 본다. 항목 판정은 행 이름으로 찾아 카드의 순서로 놓는다."""
     refs = item_refs(card)
     if not refs:
         raise ValueError("card has no items")
     rows = data.get("items")
-    if not isinstance(rows, list) or len(rows) != len(refs):
+    if not isinstance(rows, list) or len(rows) != len(refs) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("item verdict count differs from card items")
-    got = {}
-    for row in rows:
-        ref = row.get("ref") if isinstance(row, dict) else None
-        if not isinstance(ref, str) or ref.strip() not in refs or ref.strip() in got:
-            raise ValueError("item verdict refs differ from card items")
-        got[ref.strip()] = _verdict(row, f"item {ref.strip()}")
+    keys = [_ref_key(row.get("ref")) for row in rows]
+    if not any(keys):                              # 이름이 하나도 없다: 적힌 순서가 카드의 순서다
+        keys = list(refs)
+    if sorted(keys) != sorted(refs):               # 모르는 이름, 겹친 이름, 일부만 빠진 이름
+        raise ValueError("item verdict refs differ from card items")
+    got = {key: _verdict(row, f"item {key}") for key, row in zip(keys, rows)}
     items = [got[ref] for ref in refs]
     idea, difference = _verdict(data.get("idea"), "idea"), _verdict(data.get("difference"), "difference")
     return VerifyOutcome(

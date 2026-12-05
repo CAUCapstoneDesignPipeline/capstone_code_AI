@@ -112,11 +112,31 @@ def test_item_refs_must_match_the_card(refs):
         run(json.dumps({"items": rows, "idea": v(), "difference": v()}))
 
 
-def test_rows_without_ref_raise():
-    with pytest.raises(ValueError):
-        run(json.dumps({"items": [v(), v(), v()], "idea": v(), "difference": v()}))
+@pytest.mark.parametrize("refs", [("M1", "M2", "M3"), ("m-1", "m-2", "m-3"), ("m_3", "M 1", " m-2 "), ("m.1", "(m2)", "m3:")])
+def test_row_names_ignore_case_and_separators(refs):
+    """모델이 행 이름을 "M1" · "m-1" 처럼 적어도 카드의 행에 맞춘다. 요청 전체가 502 가 되지 않는다."""
+    order = {"1": "pass", "2": "fail", "3": "uncertain"}
+    rows = [{"ref": r, **v(order[[c for c in r if c.isdigit()][0]], f"{r} 입니다.")} for r in refs]
+    out = run(json.dumps({"items": rows, "idea": v(), "difference": v()}))
+    assert out.item_verdicts == ("pass", "fail", "uncertain") and out.overall == "fail"
+
+
+@pytest.mark.parametrize("blank", [{}, {"ref": None}, {"ref": ""}, {"ref": "  "}])
+def test_rows_without_any_name_follow_the_order_of_the_card(blank):
+    rows = [{**blank, **v("pass", "첫째입니다.")}, {**blank, **v("uncertain", "둘째입니다.")}, {**blank, **v("fail", "셋째입니다.")}]
+    out = run(json.dumps({"items": rows, "idea": v(), "difference": v()}, ensure_ascii=False))
+    assert out.item_verdicts == ("pass", "uncertain", "fail") and out.item_reasons == ("첫째입니다.", "둘째입니다.", "셋째입니다.")
+
+
+def test_rows_that_cannot_be_matched_still_raise():
+    with pytest.raises(ValueError):                      # 이름이 일부만 없다: 순서로도 이름으로도 정할 수 없다
+        run(json.dumps({"items": [{"ref": "m1", **v()}, v(), v()], "idea": v(), "difference": v()}))
+    with pytest.raises(ValueError):                      # 이름이 없는데 행 수가 카드와 다르다
+        run(json.dumps({"items": [v(), v()], "idea": v(), "difference": v()}))
     with pytest.raises(ValueError):
         run(json.dumps({"items": ["pass", "pass", "pass"], "idea": v(), "difference": v()}))
+    with pytest.raises(ValueError):                      # 구분 기호를 빼면 같은 이름이 둘이다
+        run(json.dumps({"items": [{"ref": "m1", **v()}, {"ref": "M-1", **v()}, {"ref": "m3", **v()}], "idea": v(), "difference": v()}))
 
 
 @pytest.mark.parametrize("bad", ["ok", "true", "통과", "", None, True, 1, "pass/fail"])

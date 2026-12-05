@@ -48,6 +48,8 @@ _ID = ("reasoning/identity.py", "reasoning/text.py",       # 문맥은 추출기
 _EX = ("reasoning/explain.py", "reasoning/text.py")
 _DERIVE = ("derive/rules.py", "derive/bigo.py", "derive/facts.py", "derive/korean.py")
 _LINKS = ("links/corpus.py", "links/linker.py", "links/context.py")
+# 대응 작성: 지시문 + 근거 대조. 근거 대조는 문단 분할의 줄 나누기·제목 줄·코드 블록 판정과 JSON 읽기를 가져다 쓴다
+_ANALOGY_MAP = ("analogy/mapping.py", "analogy/prompts.py", "analogy/llm_json.py", "analogy/segment.py", "concepts/markdown.py")
 
 REASONING_PROFILES = {p.id: p for p in (
     ReasoningProfile("merge-det-1", "merge", "rules-identity", "merge-rules-1", _ID, ("extractor",)),
@@ -99,9 +101,8 @@ REASONING_PROFILES = {p.id: p for p in (
     ReasoningProfile("analogy-rank-llm-1", "analogy-rank", "llm", "analogy-rank-llm-1",
                      ("analogy/rank.py", "analogy/llm_json.py"), ("analogy_rank",)),
     # 대응 작성: 문단 쌍의 대응 항목·공통 발상·다른 점, 근거를 원문과 대조 (LLM + 규칙)
-    ReasoningProfile("analogy-map-llm-1", "analogy-map", "llm", "analogy-map-llm-1",
-                     ("analogy/mapping.py", "analogy/prompts.py"), ("analogy_map",)),
-    # 검사: 대응을 쓴 것과 다른 모델의 판정. 같은 모델이면 요청을 받지 않는다 (422)
+    ReasoningProfile("analogy-map-llm-1", "analogy-map", "llm", "analogy-map-llm-1", _ANALOGY_MAP, ("analogy_map",)),
+    # 검사: 대응을 쓴 것과 다른 모델의 판정. 같은 모델이면 요청을 받지 않는다 (422). 문단을 지시문에 넣는 모양과 JSON 읽기는 대응 작성의 것을 쓴다
     ReasoningProfile("analogy-verify-llm-1", "analogy-verify", "llm", "analogy-verify-llm-1",
-                     ("analogy/verify.py", "analogy/prompts.py"), ("analogy_verify",)),
+                     ("analogy/verify.py", *_ANALOGY_MAP), ("analogy_verify",)),
 )}

@@ -1,4 +1,4 @@
-"""비슷한 개념 추천의 대응 작성: 근거 위치(UTF-16·NFC·공백·줄), 카드 규칙, 깨진 출력, 지시문 (가짜 complete)."""
+"""비슷한 개념 추천의 대응 작성: 근거 위치(UTF-16·NFC·공백·줄·제목 줄·이스케이프를 빠뜨린 근거), 카드 규칙, 깨진 출력, 지시문 (가짜 complete)."""
 
 import json
 import unicodedata
@@ -177,14 +177,30 @@ def test_model_declines():
 
 
 @pytest.mark.parametrize("text", [
-    "", "카드를 낼 수 없습니다.", "[]", "3", '{"idea": "x"}', '{"card": "없음"}', '{"card": []}', '{"card": {"idea": "x", "difference": "y"}}',
-    '{"card": {"idea": "x", "mapping": {"a_item": "버스"}, "difference": "y"}}', '{"card": {"idea": "x", "mapping": [',
-    json.dumps({"card": {"idea": ["x"], "mapping": ROWS, "difference": DIFF}}),
-    json.dumps({"card": {"idea": IDEA, "mapping": ROWS, "difference": 7}}),
+    "", "카드를 낼 수 없습니다.", "[]", "3", '"카드 없음"', '[{"card": null}]', '{"card": {"idea": "x", "mapping": [',
+    "[" * 5000, '{"card": ' + "[" * 5000,                    # 너무 깊은 중첩도 읽지 못한 것이다 (RecursionError 가 새지 않는다)
 ])
-def test_broken_output_raises(text):
+def test_output_without_a_json_object_raises(text):
     with pytest.raises(ValueError):
         run(text)
+
+
+@pytest.mark.parametrize("text", [
+    '{"idea": "x"}', '{"card": "없음"}', '{"card": []}', '{"card": false}', '{"card": {"idea": "x", "difference": "y"}}',
+    '{"card": {"idea": "x", "mapping": {"a_item": "버스"}, "difference": "y"}}',
+    json.dumps({"card": {"idea": ["x"], "mapping": ROWS, "difference": DIFF}}),
+    json.dumps({"card": {"idea": IDEA, "mapping": ROWS, "difference": 7}}),
+    json.dumps({"card": {"idea": "\ud83d", "mapping": ROWS, "difference": DIFF}}),        # 짝 없는 surrogate: 내보낼 수 없는 글
+    json.dumps({"kard": {"idea": IDEA, "mapping": ROWS, "difference": DIFF}}),
+])
+def test_a_json_object_of_the_wrong_shape_is_no_card_with_invalid_format(text):
+    """계약의 noneReason invalid_format: JSON 객체는 읽혔는데 card 나 그 안의 모양이 어긋났다."""
+    assert run(text) == MappingOutcome(None, "invalid_format", 0)
+
+
+def test_a_row_name_with_a_lone_surrogate_drops_the_row():
+    out = run(card_json([{**ROWS[0], "a_item": "버스 \ud83d"}, ROWS[1], ROWS[2]]))
+    assert out.dropped_items == 1 and len(out.card.items) == 2
 
 
 def test_non_text_output_raises():
@@ -204,6 +220,10 @@ def test_parse_object_rejects_arrays_and_takes_the_object():
     assert parse_object('{"card": null}') == {"card": None}
     with pytest.raises(ValueError):
         parse_object('[{"card": null}]')
+    with pytest.raises(ValueError):
+        parse_object('```json\n[{"card": null}]\n```')                    # 코드 블록 안 배열의 첫 원소를 받지 않는다
+    assert parse_object('예: {"card": 깨짐} 그리고 {"card": null}') == {"card": None}     # 앞의 `{` 가 깨졌으면 그 뒤의 객체를 본다
+    assert parse_object('{"card": null} 이상입니다.') == {"card": None}
 
 
 # ---------------------------------------------------------------- 근거 위치
@@ -221,28 +241,22 @@ def test_offsets_count_utf16_units_after_emoji_and_hangul():
     assert_real_span(family, ev)
 
 
-def test_nfd_quote_matches_nfc_evidence_and_returns_the_original_letters():
-    line1, line2 = "앞 문단은 그대로 둔다.", "그래서 프레임 길이를 제한한다."
-    quote = unicodedata.normalize("NFD", line1) + "\n" + unicodedata.normalize("NFD", "머리말 " + line2 + " 꼬리")
-    ev = locate(quote, "프레임 길이를 제한한다.")
-    want = unicodedata.normalize("NFD", "프레임 길이를 제한한다.")
-    assert ev.text == want and ev.text != "프레임 길이를 제한한다."
-    assert ev.start == quote.index(want) and ev.end == ev.start + len(want)
-    assert_real_span(quote, ev)
+def test_a_paragraph_that_is_not_nfc_is_refused_before_the_model_is_called():
+    """요청 검사가 NFC 가 아닌 노트 본문을 거절하므로 문단 원문은 NFC 만 온다. 아니면 ValueError 다."""
+    nfd = unicodedata.normalize("NFD", "그래서 프레임 길이를 제한한다.")
+    with pytest.raises(ValueError):
+        locate(nfd, "프레임 길이를 제한한다.")
+    for a, b in ((Side("네트워크", (), nfd), B), (A, Side("운영체제", (), nfd))):
+        complete = answer(card_json())
+        with pytest.raises(ValueError):
+            write_card(complete, a, b)
+        assert complete.seen == []
 
 
 def test_nfc_quote_matches_nfd_evidence():
     quote = "## 제목\n\ncafé 에서 résumé 를 쓴다. 한글도 섞는다."
     ev = locate(quote, unicodedata.normalize("NFD", "résumé 를 쓴다. 한글도"))
     assert ev.text == "résumé 를 쓴다. 한글도"
-    assert_real_span(quote, ev)
-
-
-def test_mixed_normalization_and_emoji_in_one_line():
-    quote = "🧵 " + unicodedata.normalize("NFD", "조합형") + " 과 완성형 그리고 é 가 섞인 줄이다."
-    ev = locate(quote, "조합형 과 완성형 그리고 é 가")
-    assert ev.text == unicodedata.normalize("NFD", "조합형") + " 과 완성형 그리고 é 가"
-    assert ev.start == 3
     assert_real_span(quote, ev)
 
 
@@ -270,7 +284,18 @@ def test_evidence_never_spans_lines():
     ev = locate(crlf, "둘째 줄이다.")
     assert (ev.start, ev.end, ev.text) == (8, 15, "둘째 줄이다.")
     assert locate(crlf, "첫 줄이다. 둘째 줄이다.") is None
-    assert locate("첫 줄이다. 둘째 줄이다.", "첫 줄이다. 둘째 줄이다.") is None
+    assert locate(crlf, "첫 줄이다.\r\n둘째 줄이다.") is None
+    assert locate("첫 줄이다.\r둘째 줄이다.", "첫 줄이다. 둘째 줄이다.") is None                    # \r 하나도 줄바꿈이다
+
+
+@pytest.mark.parametrize("sep", ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_only_cr_and_lf_end_a_line(sep):
+    """문단 분할·BE 와 같이 CR LF · LF · CR 에서만 줄을 나눈다. str.splitlines 가 끊는 다른 글자는 줄 안의 공백이다."""
+    quote = f"첫 줄이다.{sep}둘째 줄이다.\n셋째 줄이다."
+    ev = locate(quote, "첫 줄이다. 둘째 줄이다.")
+    assert (ev.start, ev.end, ev.text) == (0, 14, f"첫 줄이다.{sep}둘째 줄이다.")
+    assert locate(quote, "둘째 줄이다. 셋째 줄이다.") is None
+    assert locate(quote, "셋째 줄이다.").start == 15
 
 
 def test_table_cells_and_list_items():
@@ -303,6 +328,84 @@ def test_markdown_marks_must_be_copied():
     assert locate(quote, "재시도**는 `중복`을 만든다.").start == 2
 
 
+# ---------------------------------------------------------------- 제목 줄
+
+def test_heading_lines_are_not_evidence():
+    quote = "## 상한을 둔다\n\n먼저 잡은 쪽이 계속 쓰지 못하게 상한을 둔다.\n### 닫는 표시 ###\n#해시태그 는 제목이 아니다\n    # 들여쓴 줄도 아니다"
+    ev = locate(quote, "상한을 둔다")
+    assert ev.start == quote.index("상한을 둔다", 10) and ev.text == "상한을 둔다"           # 제목이 아니라 본문의 것
+    assert locate(quote, "## 상한을 둔다") is None and locate(quote, "닫는 표시") is None
+    assert locate(quote, "#해시태그 는 제목이 아니다") is not None and locate(quote, "# 들여쓴 줄도 아니다") is not None
+    assert locate("# 제목뿐인 문단", "제목뿐인 문단") is None
+
+
+def test_a_hash_line_inside_a_code_block_is_not_a_heading():
+    quote = "## 설치\n\n```sh\n# 의존성을 먼저 설치한다\npip install x\n```\n~~~\n## 물결 블록 안\n~~~\n# 블록 밖의 제목\n설치가 끝났다."
+    assert locate(quote, "# 의존성을 먼저 설치한다").text == "# 의존성을 먼저 설치한다"
+    assert locate(quote, "물결 블록 안").text == "물결 블록 안"
+    assert locate(quote, "블록 밖의 제목") is None
+    assert locate(quote, "설치").start == quote.index("설치", 5)                         # 첫 줄의 제목이 아니라 코드 블록 안의 것
+
+
+def test_a_card_whose_evidence_is_only_in_the_heading_loses_that_row():
+    a = Side("네트워크", (), "## 프레임 길이 상한\n\n여러 노드가 버스 하나를 함께 쓴다. 먼저 전송을 시작한 노드가 계속 보내면 다른 노드는 버스를 쓰지 못한다.")
+    rows = [ROWS[0], ROWS[1], {**ROWS[2], "a_evidence": "프레임 길이 상한"}]
+    out = run(card_json(rows), a=a)
+    assert out.dropped_items == 1 and [i.a_item for i in out.card.items] == ["버스", ROWS[1]["a_item"]]
+
+
+# ---------------------------------------------------------------- 이스케이프를 빠뜨린 근거
+
+LATEX = ("## 회전\n\n각도 \\theta 가 크면 회전이 빠르다. $\\nabla f$ 는 기울기이고 \\rho 는 밀도다.\n"
+         "비율은 \\frac{a}{b} 이고 시간 상수 \\tau 와 계수 \\beta 를 쓴다.\n\t들여쓴 줄에는 heta 라는 낱말이 따로 있다.")
+
+
+def decoded(raw: str) -> str:
+    """모델이 JSON 문자열 안에 raw 를 그대로 적었을 때 프로그램이 읽는 글."""
+    return json.loads(f'"{raw}"')
+
+
+@pytest.mark.parametrize("raw", [
+    r"\theta 가 크면 회전이 빠르다.",                       # 탭 + heta …
+    r"각도 \theta 가 크면",
+    r"\nabla f$ 는 기울기이고",                             # 줄바꿈 + abla …
+    r"\rho 는 밀도다.",                                     # CR + ho …
+    r"\frac{a}{b} 이고",                                    # 쪽 넘김 + rac …
+    r"시간 상수 \tau 와 계수 \beta 를 쓴다.",                # 탭 + au, 백스페이스 + eta
+    r"\beta 를 쓴다.",
+])
+def test_an_unescaped_backslash_is_restored_and_the_whole_word_is_the_evidence(raw):
+    evidence = decoded(raw)
+    assert "\\" not in evidence                                    # 역슬래시가 제어 문자로 읽혔다
+    ev = locate(LATEX, evidence)
+    assert ev is not None and ev.text == raw and ev.start == len(LATEX[:LATEX.index(raw)].encode("utf-16-le")) // 2
+    assert_real_span(LATEX, ev)
+    assert locate(LATEX, decoded(raw.replace("\\", "\\\\"))) == ev          # 제대로 이스케이프한 근거와 같은 구간
+
+
+def test_evidence_cut_in_the_middle_of_a_word_is_not_accepted():
+    """되돌린 글이 원문에 없으면, 앞에서 지운 제어 문자 자리는 원문에서도 공백이거나 줄의 끝이어야 한다."""
+    quote = "값은 theta 로 적는다. 그리고 heta 는 다른 낱말이다.\n\t탭으로 들여쓴 줄이다."
+    assert locate(quote, "heta 로 적는다.").text == "heta 로 적는다."                   # 제어 문자 없이 온 근거는 전과 같다
+    assert locate(quote, "\theta 로 적는다.") is None                                # 't' 뒤에서 자른 것은 받지 않고, 다른 자리도 없다
+    ev = locate(quote, "\theta 는 다른 낱말이다.")
+    assert ev.text == "heta 는 다른 낱말이다." and quote[quote.index(ev.text) - 1] == " "
+    assert locate(quote, "\t탭으로 들여쓴 줄이다.").text == "탭으로 들여쓴 줄이다."        # 원문의 진짜 탭
+    assert locate(quote, "\n탭으로 들여쓴 줄이다.").text == "탭으로 들여쓴 줄이다."
+    assert locate(quote, "그리고 heta\n").text == "그리고 heta"
+    assert locate(quote, "그리고 het\n") is None                    # 뒤쪽도 낱말 중간이면 받지 않는다
+    assert locate(quote, "다른 낱말이다.\r\n").text == "다른 낱말이다."                 # 줄의 끝
+    assert locate(quote, " heta 로 적는다. ").text == "heta 로 적는다."                 # 보통 공백만 지운 것은 전과 같다
+
+
+def test_a_card_with_unescaped_latex_keeps_its_rows():
+    a = Side("물리", (), LATEX)
+    raw = card_json([{**ROWS[0], "a_evidence": "@1@"}, {**ROWS[1], "a_evidence": "@2@"}])
+    raw = raw.replace("@1@", r"\theta 가 크면 회전이 빠르다.").replace("@2@", r"비율은 \frac{a}{b} 이고")
+    out = run(raw, a=a)
+    assert out.dropped_items == 0 and [i.a_evidence.text for i in out.card.items] == [r"\theta 가 크면 회전이 빠르다.", r"비율은 \frac{a}{b} 이고"]
+
+
 def test_empty_quote_finds_nothing():
     assert locate("", "아무 글") is None
     assert locate("\n\n", "아무 글") is None
@@ -324,7 +427,7 @@ def test_prompt_carries_both_paragraphs_and_no_placeholder():
     assert prompt_input(prompt, prompts.MAPPING_PROMPT) == {
         "a": {"topic": "네트워크", "heading_path": ["이더넷 🧵", "프레임 길이 상한"], "text": A_QUOTE},
         "b": {"topic": "운영체제", "heading_path": ["CPU 스케줄링", "Round Robin"], "text": B_QUOTE}}
-    for line in A_QUOTE.splitlines() + B_QUOTE.splitlines():           # 한글·이모지는 이스케이프 없이 줄마다 그대로 보인다
+    for line in A_QUOTE.split("\n") + B_QUOTE.split("\n"):             # 한글·이모지는 이스케이프 없이 줄마다 그대로 보인다
         assert line in prompt
     assert "이더넷 🧵" in prompt
 
