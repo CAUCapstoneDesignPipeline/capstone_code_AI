@@ -8,3 +8,8 @@ __pycache__/
 .venv/
 
 /.local/
+
+# 비슷한 개념 추천 실험: 개인 노트에서 나온 정답·표본·결과는 저장소에 넣지 않는다
+experiments/analogy/gold/
+experiments/analogy/samples/
+experiments/analogy/out/
