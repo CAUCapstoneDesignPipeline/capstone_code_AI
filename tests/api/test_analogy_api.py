@@ -89,8 +89,9 @@ class FakeLLM:
         return Completion(r, *self.tokens, self.model)
 
 
-def make(analogy=True, **llms):
-    return create_app(Settings(service_token=TOKEN, concept_idf=Path("none.json"), analogy_llm=analogy, max_inflight=4), analogy_llms=llms)
+def make(analogy=True, slots=8, **llms):
+    return create_app(Settings(service_token=TOKEN, concept_idf=Path("none.json"), analogy_llm=analogy, max_inflight=4, analogy_llm_max_concurrency=slots),
+                      analogy_llms=llms)
 
 
 def body_of(profile, **over):
@@ -208,6 +209,15 @@ def test_off_is_the_default_and_the_switch_is_read_from_the_environment(monkeypa
     assert Settings.from_env().analogy_llm is False
     monkeypatch.setenv("AI_ANALOGY_LLM", "1")
     assert Settings.from_env().analogy_llm is True
+
+
+def test_the_llm_concurrency_limit_is_eight_unless_the_environment_says_otherwise(monkeypatch):
+    monkeypatch.delenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", raising=False)
+    assert Settings(service_token=TOKEN, concept_idf=Path("none.json")).analogy_llm_max_concurrency == 8 and Settings.from_env().analogy_llm_max_concurrency == 8
+    monkeypatch.setenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", "3")
+    assert Settings.from_env().analogy_llm_max_concurrency == 3
+    monkeypatch.setenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", "0")              # 0 이하는 한 번에 하나다 (아무것도 못 부르게 되지 않는다)
+    assert Settings.from_env().analogy_llm_max_concurrency == 1
 
 
 def test_off_state_other_checks_still_come_first_for_auth_and_not_for_the_rest():
@@ -539,6 +549,76 @@ def test_rankings_a_provider_error_is_an_error_for_the_whole_request():
     with TestClient(make(rank=FakeLLM(LLMError("timeout")))) as c:
         r = post(c, PATHS[RANK], rank_req(2))
     assert r.status_code == 504 and err(r) == "MODEL_TIMEOUT"
+
+
+
+
+# ======================================================================== LLM 동시 호출 상한
+
+class Counting(FakeLLM):
+    """동시에 들어와 있는 호출 수의 최댓값을 잰다."""
+
+    def __init__(self, reply, seconds=0.05, **kw):
+        super().__init__(reply, **kw)
+        self.seconds, self.now, self.peak = seconds, 0, 0
+
+    def complete(self, prompt):
+        with self.lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+        try:
+            time.sleep(self.seconds)
+            return super().complete(prompt)
+        finally:
+            with self.lock:
+                self.now -= 1
+
+
+def test_llm_calls_are_bounded_across_requests_and_stages():
+    """한 요청이 문단 8개를 동시에 부르고 요청 여럿이 겹쳐도, 프로세스 전체에서 동시에 나가는 호출은 상한을 넘지 않는다. 결과는 모두 온다."""
+    gen = Counting(GEN_ANSWER)
+    rank = Counting(lambda p: ranked_answer([cand(0)["candidateId"]]))
+    rank.lock = gen.lock                                           # 두 단계의 호출을 함께 센다
+    total = {"now": 0, "peak": 0}
+
+    def counted(llm):
+        inner = llm.complete
+
+        def complete(prompt):
+            with gen.lock:
+                total["now"] += 1
+                total["peak"] = max(total["peak"], total["now"])
+            try:
+                return inner(prompt)
+            finally:
+                with gen.lock:
+                    total["now"] -= 1
+        llm.complete = complete
+
+    counted(gen), counted(rank)
+    with TestClient(make(slots=3, hypotheses=gen, rank=rank)) as c:
+        out = {}
+        ts = [threading.Thread(target=lambda k=k, path=path, req=req: out.__setitem__(k, post(c, path, req)))
+              for k, (path, req) in enumerate([(PATHS[HYPOTHESES], hypotheses_req(8)), (PATHS[RANK], rank_req(8, k=2)), (PATHS[HYPOTHESES], hypotheses_req(6))])]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+    assert [out[k].status_code for k in range(3)] == [200, 200, 200]
+    assert len(out[0].json()["hypotheses"]) == 8 and len(out[1].json()["rankings"]) == 8 and len(gen.prompts) == 14 and len(rank.prompts) == 8
+    assert 1 < total["peak"] <= 3
+
+
+def test_waiting_for_an_llm_slot_counts_against_the_request_time_limit(monkeypatch):
+    """자리를 기다리다 요청 시간 제한을 넘기면 시간 초과다. 기다리던 호출은 제한이 지난 뒤에 나가지 않는다."""
+    monkeypatch.setattr("app.api.v1.reasoning.REQUEST_TIMEOUT_S", 0.4)
+    llm = FakeLLM(lambda prompt: (time.sleep(1.0), GEN_ANSWER)[1])
+    with TestClient(make(slots=2, hypotheses=llm)) as c:
+        r = post(c, PATHS[HYPOTHESES], hypotheses_req(8))
+        assert r.status_code == 504 and err(r) == "MODEL_TIMEOUT" and r.json()["error"]["retryable"] is True
+        time.sleep(1.2)
+        assert len(llm.prompts) == 2                                # 자리 둘만 나갔고 나머지 여섯은 부르지 않았다
+        llm.reply = GEN_ANSWER                                      # 자리가 모두 돌아와 다음 요청은 그대로 된다
+        monkeypatch.setattr("app.api.v1.reasoning.REQUEST_TIMEOUT_S", 30)
+        assert post(c, PATHS[HYPOTHESES], hypotheses_req(3)).status_code == 200
 
 
 @pytest.mark.parametrize("edit, status, code", [

@@ -1,4 +1,4 @@
-"""비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·토큰 사용량·오류 종류, 요청 안의 호출 세기(Meter), JSON 뽑기."""
+"""비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·토큰 사용량·오류 종류, 요청 안의 호출 세기와 동시 호출 자리(Meter), JSON 뽑기."""
 
 import threading
 import time
@@ -135,6 +135,80 @@ def test_meter_is_safe_from_several_threads():
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert m.usage() == {"inputTokens": n, "outputTokens": 2 * n} and m.calls == n
+
+
+def test_a_failed_call_leaves_the_usage_out():
+    """오류로 끝난 호출(거절, 끊긴 답)이 쓴 토큰은 셀 수 없다. 나머지만 더한 값을 내지 않는다."""
+    class Refuses(Fake):
+        def complete(self, prompt):
+            if prompt == "거절":
+                raise LLMError("refusal", "x")
+            return super().complete(prompt)
+
+    m = Meter(Refuses(Completion("a", 10, 4, "r")))
+    assert m.complete("x") == "a"
+    with pytest.raises(LLMError):
+        m.complete("거절")
+    assert m.usage() is None and m.calls == 1
+
+
+class Slow:
+    """동시에 몇 개가 들어와 있는지 센다."""
+    provider, model = "fake", "fake-model"
+
+    def __init__(self, seconds=0.05):
+        self.seconds, self.lock, self.now, self.peak, self.calls = seconds, threading.Lock(), 0, 0, 0
+
+    def complete(self, prompt):
+        with self.lock:
+            self.now += 1
+            self.calls += 1
+            self.peak = max(self.peak, self.now)
+        time.sleep(self.seconds)
+        with self.lock:
+            self.now -= 1
+        return Completion("t", 1, 1, "r")
+
+
+def test_the_shared_slots_bound_concurrent_calls_across_meters():
+    """요청마다 Meter 가 따로여도 자리는 프로세스 전체가 함께 쓴다."""
+    llm, slots = Slow(), threading.BoundedSemaphore(3)
+    meters = [Meter(llm, slots, time.monotonic() + 30) for _ in range(4)]
+    ts = [threading.Thread(target=m.complete, args=("p",)) for m in meters for _ in range(5)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert llm.calls == 20 and 1 < llm.peak <= 3
+    assert all(m.usage() == {"inputTokens": 5, "outputTokens": 5} for m in meters)
+    assert slots.acquire(blocking=False) and slots.acquire(blocking=False) and slots.acquire(blocking=False)      # 자리를 모두 돌려놓았다
+
+
+def test_waiting_for_a_slot_past_the_deadline_is_a_timeout_and_the_model_is_not_called():
+    llm, slots = Slow(), threading.BoundedSemaphore(1)
+    assert slots.acquire()                                          # 다른 요청이 자리를 쥐고 있다
+    m = Meter(llm, slots, time.monotonic() + 0.1)
+    t0 = time.monotonic()
+    with pytest.raises(LLMError) as e:
+        m.complete("p")
+    assert e.value.kind == "timeout" and 0.05 < time.monotonic() - t0 < 2 and llm.calls == 0 and m.usage() is None
+    with pytest.raises(LLMError) as e:                              # 마감이 이미 지났으면 기다리지도 않는다
+        Meter(llm, threading.BoundedSemaphore(1), time.monotonic() - 1).complete("p")
+    assert e.value.kind == "timeout" and llm.calls == 0
+    slots.release()
+    assert Meter(llm, slots, time.monotonic() + 5).complete("p") == "t"
+
+
+def test_a_failed_call_gives_its_slot_back():
+    class Broken:
+        provider, model = "fake", "fake-model"
+
+        def complete(self, prompt):
+            raise LLMError("provider", "x")
+
+    slots = threading.BoundedSemaphore(1)
+    for _ in range(3):
+        with pytest.raises(LLMError):
+            Meter(Broken(), slots, time.monotonic() + 5).complete("p")
+    assert slots.acquire(blocking=False)
 
 
 def test_extract_json_prefers_fenced_json_and_ignores_noise():

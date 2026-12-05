@@ -3,8 +3,13 @@
 제공자 어댑터(app/services/llm)와 같은 규칙: 각 회사의 공식 SDK, SDK 자동 재시도 0, 자동 모델 fallback 없음, 오류는 LLMError(kind) 하나로 통일.
 어댑터와 달리 토큰 사용량도 돌려준다(계약 응답의 usage). 추론량(effort)은 anthropic 호출에만 적용한다.
 호출한 글(프롬프트)과 받은 글은 로그에 남기지 않는다.
+
+동시 호출 상한: 한 요청이 문단마다 LLM 을 동시에 부르므로, 프로세스 전체에서 동시에 나가는 호출 수를 Meter 가 받는 자리(slots)로 묶는다.
+자리를 기다리다 요청의 마감(deadline)을 넘기면 부르지 않고 LLMError("timeout") 이다 (요청 전체의 시간 초과와 같은 오류).
 """
 
+import threading
+import time
 from dataclasses import dataclass
 
 from app.services.llm import LLMConfig, LLMError
@@ -135,18 +140,37 @@ def _make_client(config: LLMConfig):
 
 class Meter:
     """한 요청 안의 호출을 센다. 단계 함수에는 complete 만 넘기고, 요청 전체의 토큰 합과 실제 모델 id 는 여기서 읽는다.
-    스레드 여러 개가 같은 Meter 로 부를 수 있다."""
+    스레드 여러 개가 같은 Meter 로 부를 수 있다.
 
-    def __init__(self, llm):
-        import threading
+    slots 는 프로세스 전체가 함께 쓰는 동시 호출 자리(threading 세마포어)다. 호출마다 자리를 하나 잡고, deadline(time.monotonic 기준)까지
+    자리가 나지 않으면 부르지 않는다. 오류로 끝난 호출은 토큰을 셀 수 없으므로 usage 를 내지 않는다."""
+
+    def __init__(self, llm, slots=None, deadline: float | None = None):
         self._llm, self._lock = llm, threading.Lock()
+        self._slots, self._deadline = slots, deadline
         self.calls = 0
         self.input_tokens = self.output_tokens = 0
         self.uncounted = False
         self.models: list[str] = []
 
+    def _call(self, prompt: str) -> Completion:
+        if self._slots is None:
+            return self._llm.complete(prompt)
+        wait = None if self._deadline is None else self._deadline - time.monotonic()
+        if wait is not None and wait <= 0 or not self._slots.acquire(timeout=wait):
+            raise LLMError("timeout", "no free analogy LLM slot before the request deadline")
+        try:
+            return self._llm.complete(prompt)
+        finally:
+            self._slots.release()
+
     def complete(self, prompt: str) -> str:
-        c = self._llm.complete(prompt)
+        try:
+            c = self._call(prompt)
+        except LLMError:
+            with self._lock:
+                self.uncounted = True
+            raise
         with self._lock:
             self.calls += 1
             if c.input_tokens is None or c.output_tokens is None:

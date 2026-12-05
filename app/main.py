@@ -295,6 +295,8 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
     app.state.analogy_segment = True if on else None            # 문단 분할은 모델이 없다
     for role in ANALOGY_ROLES:
         setattr(app.state, f"analogy_{role}", (analogy_llms or {}).get(role) if on else None)
+    # 비슷한 개념 추천이 동시에 내보내는 LLM 호출 수 (프로세스 전체). 한 요청이 문단마다 동시에 부르므로 요청 수(inflight)와 따로 묶는다
+    app.state.analogy_llm_slots = threading.BoundedSemaphore(max(1, settings.analogy_llm_max_concurrency))
     app.state.pipeline_override = None             # PUT /pipeline 로 정한 기본 (메모리에만)
     app.state.embedders = dict(embedders or {})
     app.state.inflight = asyncio.Semaphore(settings.max_inflight)

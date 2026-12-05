@@ -35,6 +35,7 @@ from app.services.analogy.rank import Candidate, rank_candidates
 from app.services.analogy.segment import segment_note
 from app.services.reasoning import ReasoningProfile
 
+from . import reasoning as reasoning_api
 from .deps import common_checks
 from .grounding import check_documents, check_ids, check_snapshot, utf16_slice
 from .reasoning import build, prepare, run
@@ -70,6 +71,11 @@ def reply(response) -> JSONResponse:
     if out.get("usage") is None:
         out.pop("usage", None)
     return JSONResponse(out)
+
+
+def meter_for(request: Request, llm) -> Meter:
+    """이 요청의 LLM 호출 계수기. 프로세스 전체의 동시 호출 자리를 함께 쓰고, 자리를 기다리는 것도 요청 시간 제한(run 이 쓰는 값) 안에서만 한다."""
+    return Meter(llm, request.app.state.analogy_llm_slots, time.monotonic() + reasoning_api.REQUEST_TIMEOUT_S)
 
 
 def usage_of(meter: Meter) -> AnalogyUsage | None:
@@ -140,7 +146,7 @@ async def hypotheses(request: Request):
         if t == req.topicName or t == UNCLASSIFIED:
             raise AiError("INVALID_REFERENCE", [(f"otherTopics.{i}", "invalid")])
     llm = request.app.state.analogy_hypotheses
-    meter = Meter(llm)
+    meter = meter_for(request, llm)
 
     def work():
         return parallel(lambda p: write_hypothesis(meter.complete, req.topicName, req.otherTopics, p.headingPath, p.text), req.paragraphs)
@@ -162,7 +168,7 @@ async def rankings(request: Request):
     for i, q in enumerate(req.queries):
         check_ids([c.candidateId for c in q.candidates], f"queries.{i}.candidates.candidateId")
     llm = request.app.state.analogy_rank
-    meter = Meter(llm)
+    meter = meter_for(request, llm)
 
     def one(q):
         cands = [Candidate(c.candidateId, c.topicName, tuple(c.headingPath), c.text) for c in q.candidates]
@@ -232,7 +238,7 @@ async def mappings(request: Request):
     t0, data, req, profile = await begin(request, AnalogyMappingRequest, "analogy-map")
     docs = check_pair(req)
     llm = request.app.state.analogy_map
-    meter = Meter(llm)
+    meter = meter_for(request, llm)
 
     def work():
         a, b = sides(req, docs)
@@ -299,7 +305,7 @@ async def verify(request: Request):
     llm = request.app.state.analogy_verify
     if llm is not None:                                     # 쓰지 않을 모델이면 부르기 전에 거절한다 (준비되지 않았으면 run 이 503)
         check_independence(llm.model, req.generationProvenance)
-    meter = Meter(llm)
+    meter = meter_for(request, llm)
 
     def work():
         a, b = sides(req, docs)
