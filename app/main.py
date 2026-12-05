@@ -10,6 +10,11 @@
   POST /internal/v1/note-links     findNoteLinks — 노트 사이 연결·경로 후보 (계약에 없는 AI 쪽 제안)
   POST /internal/v1/facts          extractFacts — 노트 하나의 계산용 사실 (계약에 없는 AI 쪽 제안)
   POST /internal/v1/derivations    deriveConclusions — 여러 노트의 사실 → 조건부 결론 R1·R2 (계약에 없는 AI 쪽 제안)
+  POST /internal/v1/analogy/paragraphs           segmentNoteParagraphs — 노트 → 제목 단위 문단 (비슷한 개념 추천, 기본 꺼짐)
+  POST /internal/v1/analogy/hypotheses           generateAnalogHypotheses — 문단 → 구조 요약·다른 주제의 대응 개념 글
+  POST /internal/v1/analogy/rankings             rankAnalogCandidates — 질의 문단 + 후보 → 구조가 같은 순서
+  POST /internal/v1/analogy/mappings             generateAnalogyMapping — 문단 쌍 → 대응 카드
+  POST /internal/v1/verifications/analogies      verifyAnalogyMapping — 카드를 다른 모델이 판정
   GET  /internal/v1/health/live    getAiLiveness
   GET  /internal/v1/health/ready   getAiReadiness
 
@@ -24,6 +29,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 
+from app.api.v1 import analogy as analogy_api
 from app.api.v1 import chat as chat_api
 from app.api.v1 import external as external_api
 from app.api.v1 import pipeline as pipeline_api
@@ -35,6 +41,7 @@ from app.services.concepts import ConceptExtractor, Idf, StaleIdfError
 from app.services.embeddings import HashEmbedder, SentenceTransformerEmbedder
 
 log = logging.getLogger("app")
+ANALOGY_ROLES = ("hypotheses", "rank", "map", "verify")      # 비슷한 개념 추천의 LLM 단계. app.state.analogy_<단계> 와 AI_ANALOGY_<단계>_LLM_*
 
 
 def load_embedder(profile_id: str):
@@ -68,7 +75,8 @@ def explain_llm_config():
 def create_app(settings: Settings | None = None, extractor: ConceptExtractor | None = None,
                typer=None, embedders: dict | None = None, explainer=None, edge_judge=None,
                explanation_judge=None, merge_judge=None, concept_filter=None, fact_extractor=None,
-               soundness_judge=None, chat=None, external_finder=None, student=None, concept_llm=None, student_judge=None, pair_relations=None) -> FastAPI:
+               soundness_judge=None, chat=None, external_finder=None, student=None, concept_llm=None, student_judge=None, pair_relations=None,
+               analogy_llms: dict | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -236,6 +244,22 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
                 log.info("검증 LLM (간선·설명·병합): %s · %s · effort %s", cfg.provider, cfg.model, cfg.effort)
             except Exception as e:      # edges-llm-1, explanation-hybrid-2, merge-hybrid-1 만 준비되지 않은 상태로 둔다
                 log.error("검증 LLM 을 만들지 못했다: %s", e)
+        if settings.analogy_llm:
+            from app.services.analogy.client import AnalogyLLM
+            for role in ANALOGY_ROLES:                 # 단계마다 따로 정한다: 검사 모델은 대응 작성 모델과 달라야 한다
+                if getattr(st, f"analogy_{role}") is not None:
+                    continue
+                try:
+                    cfg = role_llm_config(f"analogy_{role}", "medium")
+                    if cfg is None:
+                        raise ValueError(f"비슷한 개념 {role} LLM 제공자가 없다 (AI_ANALOGY_{role.upper()}_LLM_PROVIDER, AI_LLM_PROVIDER 또는 ANTHROPIC_API_KEY)")
+                    setattr(st, f"analogy_{role}", AnalogyLLM(cfg))
+                    log.info("비슷한 개념 %s LLM: %s · %s · effort %s", role, cfg.provider, cfg.model, cfg.effort)
+                except Exception as e:      # analogy-<role>-llm-1 만 준비되지 않은 상태로 둔다
+                    log.error("비슷한 개념 %s LLM 을 만들지 못했다: %s", role, e)
+            same = getattr(st, "analogy_map", None), getattr(st, "analogy_verify", None)
+            if None not in same and (same[0].provider, same[0].model) == (same[1].provider, same[1].model):
+                log.warning("비슷한 개념 검사 모델이 대응 작성 모델과 같다. 검사 요청은 422 UNSUPPORTED_PROFILE 이 된다")
         for pid in settings.embedding_profiles:
             if pid in st.embedders:
                 continue
@@ -266,6 +290,11 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
     app.state.concept_llm = concept_llm
     app.state.student_judge = student_judge
     app.state.pair_relations = pair_relations
+    # 비슷한 개념 추천은 스위치(AI_ANALOGY_LLM)가 켜졌을 때만 준비된다. 꺼져 있으면 주입한 것도 쓰지 않는다 (profile 이 준비되지 않아 503)
+    on = settings.analogy_llm
+    app.state.analogy_segment = True if on else None            # 문단 분할은 모델이 없다
+    for role in ANALOGY_ROLES:
+        setattr(app.state, f"analogy_{role}", (analogy_llms or {}).get(role) if on else None)
     app.state.pipeline_override = None             # PUT /pipeline 로 정한 기본 (메모리에만)
     app.state.embedders = dict(embedders or {})
     app.state.inflight = asyncio.Semaphore(settings.max_inflight)
@@ -287,7 +316,7 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
         return response
 
     install_handlers(app)
-    for router in (extract.router, embeddings.router, reasoning.router, links.router, derive.router, chat_api.router, external_api.router, pipeline_api.router, health.router):
+    for router in (extract.router, embeddings.router, reasoning.router, links.router, derive.router, chat_api.router, external_api.router, analogy_api.router, pipeline_api.router, health.router):
         app.include_router(router, prefix=API_PREFIX)
     if settings.dev_ui:                 # 개발용 playground. 로컬 노트를 읽으므로 배포에서는 켜지 않는다
         from pathlib import Path

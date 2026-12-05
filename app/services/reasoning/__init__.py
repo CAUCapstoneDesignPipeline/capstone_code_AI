@@ -27,11 +27,11 @@ def code_revision(*files: str) -> str:
 class ReasoningProfile:
     """불변 추론 profile. 검증 profile 은 생성 profile 과 model 또는 prompt 가 달라야 한다 (계약 §5)."""
     id: str
-    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external
+    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify
     model: str
     prompt: str
     files: tuple[str, ...]
-    requires: tuple[str, ...] = ()   # 이 profile 이 쓰는 서버 구성 요소 (app.state 속성): extractor, typer, explainer, edge_judge, explanation_judge, merge_judge
+    requires: tuple[str, ...] = ()   # 이 profile 이 쓰는 서버 구성 요소 (app.state 속성): extractor, typer, explainer, edge_judge, explanation_judge, merge_judge, analogy_*
     # 설명 검증: 단계 근거가 아닌 단계 노트의 요청 근거를 문맥 근거로 받아 보조 전제를 인정하는가 (아니면 경로 밖 근거)
     context_evidence: bool = False
 
@@ -88,4 +88,20 @@ REASONING_PROFILES = {p.id: p for p in (
                      ("links/external.py",), ("external_finder",)),
     ReasoningProfile("links-hybrid-1", "links", "kiwi-tfidf-adamic-adar+llm-typing", "links-hybrid-1",
                      (*_LINKS, "relations/typer.py"), ("extractor", "typer")),
+    # 비슷한 개념 추천 (docs #55, 기본 꺼짐: AI_ANALOGY_LLM=1 일 때만 준비된다). BE 의 분석 필수 profile 이 아니다
+    # 문단 분할: 모델 없이 결정적. 제목 단위 문단을 UTF-16 구간과 원문 그대로의 quote 로 낸다
+    ReasoningProfile("analogy-segment-1", "analogy-segment", "analogy-segment-rules", "analogy-segment-rules-1",
+                     ("analogy/segment.py", "concepts/markdown.py"), ("analogy_segment",)),
+    # 가상 대응: 문단마다 구조 요약과 다른 주제의 대응 개념 글 (LLM)
+    ReasoningProfile("analogy-hypotheses-llm-1", "analogy-hypotheses", "llm", "analogy-hypotheses-llm-1",
+                     ("analogy/hypotheses.py", "analogy/llm_json.py"), ("analogy_hypotheses",)),
+    # 고르기: 질의 문단마다 후보에서 구조가 같은 순서 (LLM)
+    ReasoningProfile("analogy-rank-llm-1", "analogy-rank", "llm", "analogy-rank-llm-1",
+                     ("analogy/rank.py", "analogy/llm_json.py"), ("analogy_rank",)),
+    # 대응 작성: 문단 쌍의 대응 항목·공통 발상·다른 점, 근거를 원문과 대조 (LLM + 규칙)
+    ReasoningProfile("analogy-map-llm-1", "analogy-map", "llm", "analogy-map-llm-1",
+                     ("analogy/mapping.py", "analogy/prompts.py"), ("analogy_map",)),
+    # 검사: 대응을 쓴 것과 다른 모델의 판정. 같은 모델이면 요청을 받지 않는다 (422)
+    ReasoningProfile("analogy-verify-llm-1", "analogy-verify", "llm", "analogy-verify-llm-1",
+                     ("analogy/verify.py", "analogy/prompts.py"), ("analogy_verify",)),
 )}
