@@ -1,0 +1,37 @@
+{
+ "status": "fixture",
+ "corpus_root": "__FIXTURE_ROOT__",
+ "notes": [
+  {
+   "path": "os/paging.md",
+   "subject": "os",
+   "tier": "core_strong"
+  },
+  {
+   "path": "os/deadlock.md",
+   "subject": "os",
+   "tier": "core_strong"
+  },
+  {
+   "path": "net/congestion.md",
+   "subject": "net",
+   "tier": "core_strong"
+  },
+  {
+   "path": "net/medium-access.md",
+   "subject": "net",
+   "tier": "core_strong"
+  },
+  {
+   "path": "db/buffer-pool.md",
+   "subject": "db",
+   "tier": "core_strong"
+  },
+  {
+   "path": "db/locking.md",
+   "subject": "db",
+   "tier": "core_strong"
+  }
+ ],
+ "excluded": []
+}

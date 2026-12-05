@@ -1,0 +1,50 @@
+{
+ "status": "fixture",
+ "pairs": [
+  {
+   "id": "random-01",
+   "kind": "random",
+   "a": {
+    "subject": "os",
+    "path": "os/deadlock.md",
+    "line": 17
+   },
+   "b": {
+    "subject": "net",
+    "path": "net/congestion.md",
+    "line": 17
+   },
+   "why_not": "서로 다른 주제"
+  },
+  {
+   "id": "term-01",
+   "kind": "term",
+   "a": {
+    "subject": "net",
+    "path": "net/congestion.md",
+    "line": 13
+   },
+   "b": {
+    "subject": "db",
+    "path": "db/buffer-pool.md",
+    "line": 5
+   },
+   "why_not": "버퍼라는 말만 같다"
+  },
+  {
+   "id": "term-02",
+   "kind": "term",
+   "a": {
+    "subject": "os",
+    "path": "os/paging.md",
+    "line": 17
+   },
+   "b": {
+    "subject": "db",
+    "path": "db/buffer-pool.md",
+    "line": 9
+   },
+   "why_not": "조회를 빠르게 한다는 주제만 가깝다"
+  }
+ ]
+}

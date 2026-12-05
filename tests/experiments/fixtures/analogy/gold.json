@@ -1,0 +1,66 @@
+{
+ "status": "fixture",
+ "note": "지어낸 시험용 자료다. 실제 노트와 관계없다.",
+ "pairs": [
+  {
+   "id": "f01",
+   "idea": "느린 저장소 앞에 빠른 메모리를 두고 같은 것을 다시 요청하면 거기서 준다",
+   "lexical_overlap": "high",
+   "a": {
+    "subject": "os",
+    "path": "os/paging.md",
+    "line": 5
+   },
+   "b": {
+    "subject": "db",
+    "path": "db/buffer-pool.md",
+    "line": 5
+   }
+  },
+  {
+   "id": "f02",
+   "idea": "자원에 순서를 매겨 그 순서로만 요청하게 해 기다림의 고리를 없앤다",
+   "lexical_overlap": "high",
+   "a": {
+    "subject": "os",
+    "path": "os/deadlock.md",
+    "line": 9
+   },
+   "b": {
+    "subject": "db",
+    "path": "db/locking.md",
+    "line": 5
+   }
+  },
+  {
+   "id": "f03",
+   "idea": "한 번 받은 것을 가까운 곳에 보관했다가 다시 쓰고, 낡으면 다시 가져온다",
+   "lexical_overlap": "low",
+   "a": {
+    "subject": "os",
+    "path": "os/paging.md",
+    "line": 5
+   },
+   "b": {
+    "subject": "net",
+    "path": "net/medium-access.md",
+    "line": 5
+   }
+  },
+  {
+   "id": "f04",
+   "idea": "충돌이 드물다고 보고 먼저 진행한 뒤 겹치면 물러서서 다시 한다",
+   "lexical_overlap": "low",
+   "a": {
+    "subject": "db",
+    "path": "db/locking.md",
+    "line": 13
+   },
+   "b": {
+    "subject": "net",
+    "path": "net/medium-access.md",
+    "line": 9
+   }
+  }
+ ]
+}
