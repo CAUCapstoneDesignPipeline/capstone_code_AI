@@ -481,6 +481,18 @@ def test_a_provider_error_or_timeout_is_an_error_for_the_whole_request(error, st
     assert r.status_code == status and err(r) == code
 
 
+def test_the_whole_request_has_one_time_limit_even_with_many_paragraphs(monkeypatch):
+    import time
+    monkeypatch.setattr("app.api.v1.reasoning.REQUEST_TIMEOUT_S", 0.3)                    # 운영은 115초
+    llm = FakeLLM(lambda prompt: (time.sleep(1.0), GEN_ANSWER)[1])
+    with TestClient(make(hypotheses=llm)) as c:
+        t0 = time.monotonic()
+        r = post(c, PATHS[HYPOTHESES], hypotheses_req(8))
+        took = time.monotonic() - t0
+    assert r.status_code == 504 and err(r) == "MODEL_TIMEOUT" and r.json()["error"]["retryable"] is True
+    assert took < 2.5 and len(llm.prompts) == 8                                         # 문단 여덟 개를 동시에 시작했다 (차례로 하면 8초)
+
+
 @pytest.mark.parametrize("edit, status, code", [
     (lambda b: b["paragraphs"].append(dict(b["paragraphs"][0])), 422, "INVALID_REFERENCE"),                       # paragraphId 중복
     (lambda b: b["otherTopics"].append("운영체제"), 422, "INVALID_REFERENCE"),                                      # 주제 중복
