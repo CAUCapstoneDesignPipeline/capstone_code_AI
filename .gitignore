@@ -2,6 +2,7 @@ data/
 # 대표 사례는 직접 쓴 예시 노트라 저장소에 넣는다 (개인 노트 아님)
 !docs/team/data/
 .env
+.env.experiments
 .DS_Store
 __pycache__/
 .pytest_cache/
