@@ -2,7 +2,11 @@
 
 import json
 
+import pytest
+
 from app.services.analogy.rank import FAILED, PROMPT, RANKED_MAX, Candidate, parse, prompt_for, rank_candidates
+
+from app.services.llm import LLMError
 
 IDS = [f"00000000-0000-4000-8000-{i:012d}" for i in range(14)]
 CANDS = [Candidate(i, "운영체제", ("CPU", "RR"), f"후보 {n}") for n, i in enumerate(IDS)]
@@ -63,3 +67,19 @@ def test_rank_candidates_calls_complete_once():
     seen = []
     r = rank_candidates(lambda prompt: seen.append(prompt) or answer([IDS[1]]), "네트워크", [], "본문", CANDS[:3])
     assert len(seen) == 1 and r.ranked == (IDS[1],)
+
+
+@pytest.mark.parametrize("kind", ["refusal", "invalid_output"])
+def test_a_refused_or_cut_off_answer_fails_that_query_only(kind):
+    def complete(prompt):
+        raise LLMError(kind, "finish_reason=MAX_TOKENS")
+    assert rank_candidates(complete, "네트워크", [], "본문", CANDS[:3]) == FAILED
+
+
+@pytest.mark.parametrize("kind", ["timeout", "rate_limit", "auth", "provider"])
+def test_provider_trouble_is_raised_for_the_whole_request(kind):
+    def complete(prompt):
+        raise LLMError(kind, "x")
+    with pytest.raises(LLMError) as e:
+        rank_candidates(complete, "네트워크", [], "본문", CANDS[:3])
+    assert e.value.kind == kind

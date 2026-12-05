@@ -7,7 +7,8 @@
   POST /verifications/analogies   verifyAnalogyMapping      대응을 쓴 것과 다른 모델의 판정 (LLM)
 
 기본은 꺼져 있다 (AI_ANALOGY_LLM=1 로 켠다). 꺼져 있으면 다섯 요청 모두 503 SERVICE_UNAVAILABLE 이다. 공통 검사·멱등 키·오류 코드·처리 자리·시간 제한은 다른 operation 과 같다 (reasoning.prepare · run).
-한 요청에 문단·질의가 여럿이면 문단마다 LLM 을 동시에 부른다. 한 문단의 모델 출력만 어긋나면 그 문단만 status=failed 로 답하고, 제공자 오류·시간 초과는 요청 전체의 오류다.
+한 요청에 문단·질의가 여럿이면 문단마다 LLM 을 동시에 부른다. 한 문단의 모델 출력만 어긋나면(모양이 깨짐, 모델의 거절, 중간에 끊긴 답) 그 문단만 status=failed 로 답하고,
+제공자 오류·한도·시간 초과는 요청 전체의 오류다. 동시에 내보내는 LLM 호출 수는 프로세스 전체에서 AI_ANALOGY_LLM_MAX_CONCURRENCY 로 묶는다 (자리를 기다리는 시간도 요청 시간 제한에 든다).
 대응 작성과 검사의 속(지시문·근거 대조)은 app/services/analogy/mapping.py · verify.py 에 있고, 여기서는 요청을 그 값으로 바꿔 부르고 결과를 응답으로 바꾼다.
 노트 원문과 모델 요청·응답은 로그에 남기지 않는다.
 """
@@ -84,7 +85,8 @@ def usage_of(meter: Meter) -> AnalogyUsage | None:
 
 
 def parallel(fn, items: list) -> list:
-    """items 마다 fn 을 동시에 부르고 결과를 입력 순서대로 돌려준다. 하나라도 예외면 모두 끝난 뒤 앞에서부터 첫 예외를 올린다 (제공자 오류·시간 초과는 요청 전체의 오류)."""
+    """items 마다 fn 을 동시에 부르고 결과를 입력 순서대로 돌려준다. 하나라도 예외면 모두 끝난 뒤 앞에서부터 첫 예외를 올린다 (제공자 오류·시간 초과는 요청 전체의 오류).
+    한 항목의 모델 출력만 어긋난 것은 fn 이 예외가 아니라 실패 결과로 돌려준다 (write_hypothesis · rank_candidates)."""
     if len(items) == 1:
         return [fn(items[0])]
     with ThreadPoolExecutor(len(items)) as pool:

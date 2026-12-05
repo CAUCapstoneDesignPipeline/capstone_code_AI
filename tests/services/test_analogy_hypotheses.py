@@ -1,10 +1,12 @@
-"""가상 대응: 지시문에 들어가는 입력, 모델 출력 검사(깨지면 failed), 요청에 없는 주제·중복·너무 긴 글 걸러내기 (가짜 complete)."""
+"""가상 대응: 지시문에 들어가는 입력, 모델 출력 검사(깨지면 failed), 요청에 없는 주제·중복·너무 긴 글 걸러내기, NFC, 거절·끊긴 답 (가짜 complete)."""
 
 import json
+import unicodedata
 
 import pytest
 
 from app.services.analogy.hypotheses import ANALOGS_MAX, FAILED, PROMPT, SUMMARY_MAX, parse, prompt_for, write_hypothesis
+from app.services.llm import LLMError
 
 TOPICS = ["운영체제", "데이터베이스", "네트워크"]
 GOOD = {"summary": "한 자원을 먼저 잡은 쪽의 독점을 상한으로 끊는다.",
@@ -66,3 +68,47 @@ def test_write_hypothesis_calls_complete_once():
     seen = []
     h = write_hypothesis(lambda prompt: seen.append(prompt) or text(GOOD), "네트워크", TOPICS, [], "본문")
     assert len(seen) == 1 and h.status == "generated"
+
+
+def test_the_models_text_is_returned_in_nfc():
+    """BE 가 summary 와 analogs 의 text 를 그대로 createEmbeddings 에 보낸다. 그 요청은 NFC 가 아닌 글 하나 때문에 전체가 422 가 된다."""
+    nfd = lambda s: unicodedata.normalize("NFD", s)
+    answer = {"summary": nfd("먼저 잡은 쪽의 독점을 상한으로 끊는다. café"), "analogs": [{"topic": nfd("운영체제"), "text": nfd("Round Robin 은 선점한다. résumé")}]}
+    assert not unicodedata.is_normalized("NFC", answer["summary"])
+    h = parse(text(answer), TOPICS)
+    assert h.status == "generated" and h.summary == "먼저 잡은 쪽의 독점을 상한으로 끊는다. café"
+    assert [(a.topic, a.text) for a in h.analogs] == [("운영체제", "Round Robin 은 선점한다. résumé")]
+    assert all(unicodedata.is_normalized("NFC", s) for s in (h.summary, h.analogs[0].topic, h.analogs[0].text))
+
+
+def test_lengths_are_counted_after_nfc():
+    nfd = unicodedata.normalize("NFD", "가" * SUMMARY_MAX)                          # NFD 로는 두 배 길다
+    assert len(nfd) > SUMMARY_MAX and parse(text({"summary": nfd, "analogs": []}), TOPICS).summary == "가" * SUMMARY_MAX
+    h = parse(text({"summary": "s", "analogs": [{"topic": "운영체제", "text": unicodedata.normalize("NFD", "나" * 1000)}]}), TOPICS)
+    assert h.analogs[0].text == "나" * 1000
+
+
+@pytest.mark.parametrize("raw", [
+    '{"summary": "요약 \\ud83d 끝", "analogs": []}',
+    '{"summary": "요약", "analogs": [{"topic": "운영체제", "text": "글 \\udc00"}]}',
+])
+def test_a_lone_surrogate_fails_that_paragraph_only(raw):
+    """UTF-8 로 내보낼 수 없는 글이다. 응답을 만들다가 요청 전체가 깨지지 않게 그 문단만 failed 다."""
+    assert parse(raw, TOPICS) == FAILED
+    assert parse('{"summary": "요약 \\ud83d\\ude00", "analogs": []}', TOPICS).summary == "요약 😀"       # 짝이 맞으면 글자다
+
+
+@pytest.mark.parametrize("kind", ["refusal", "invalid_output"])
+def test_a_refused_or_cut_off_answer_fails_that_paragraph_only(kind):
+    def complete(prompt):
+        raise LLMError(kind, "stop_reason=max_tokens")
+    assert write_hypothesis(complete, "네트워크", TOPICS, [], "본문") == FAILED
+
+
+@pytest.mark.parametrize("kind", ["timeout", "rate_limit", "auth", "provider"])
+def test_provider_trouble_is_raised_for_the_whole_request(kind):
+    def complete(prompt):
+        raise LLMError(kind, "x")
+    with pytest.raises(LLMError) as e:
+        write_hypothesis(complete, "네트워크", TOPICS, [], "본문")
+    assert e.value.kind == kind

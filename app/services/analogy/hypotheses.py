@@ -4,13 +4,20 @@
 BE 가 이 글들을 임베딩해 최상위 주제가 다른 문단을 찾는다. 사용자의 다른 노트는 받지 않는다. 지시문은 실험(prompts/gen.v1.md)에서 검증한 것을
 계약의 입출력(주제 이름 · analogs 의 topic)에 맞게 옮겼다.
 
-모델 출력이 어긋난 문단은 오류가 아니라 status=failed 로 돌려준다. 제공자 오류·시간 초과(LLMError)는 그대로 올려 요청 전체의 오류가 되게 한다.
+모델 출력이 어긋난 문단은 오류가 아니라 status=failed 로 돌려준다. 모델이 그 문단의 답을 거절했거나 답이 중간에 끊긴 것(LLMError 의
+refusal · invalid_output)도 그 문단의 출력이 어긋난 것이다. 제공자 오류·한도·시간 초과(그 밖의 LLMError)는 그대로 올려 요청 전체의 오류가 되게 한다.
+
+summary 와 analogs 의 text 는 NFC 로 맞춰 돌려준다 (BE 가 이 글을 그대로 createEmbeddings 에 보내고, 그 요청은 NFC 만 받는다).
 """
 
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from .llm_json import extract_json, render_prompt
+from app.services.llm import LLMError
+
+from .client import OUTPUT_ERRORS
+from .llm_json import extract_json, has_lone_surrogate, render_prompt
 
 SUMMARY_MAX = 600
 ANALOG_TEXT_MAX = 1000
@@ -60,22 +67,25 @@ def prompt_for(topic: str, other_topics: Sequence[str], heading_path: Sequence[s
 
 
 def parse(raw: str, other_topics: Sequence[str]) -> Hypothesis:
-    """모델이 쓴 글 → 가상 대응. 모양이 어긋나면 FAILED. 계약을 어기는 analogs 항목(요청에 없는 주제 · 같은 주제 중복 · 빈 글 · 너무 긴 글)은 버린다."""
+    """모델이 쓴 글 → 가상 대응. 모양이 어긋나거나 짝 없는 surrogate 가 든 글이면 FAILED. 계약을 어기는 analogs 항목(요청에 없는 주제 · 같은 주제 중복 · 빈 글 · 너무 긴 글)은 버린다.
+    글은 NFC 로 맞춘 뒤 길이를 센다."""
     data = extract_json(raw)
     if not isinstance(data, dict) or not ("summary" in data or "analogs" in data):
         return FAILED
     summary = data.get("summary", "")
     analogs = data.get("analogs", [])
-    if not isinstance(summary, str) or not isinstance(analogs, list):
+    if not isinstance(summary, str) or not isinstance(analogs, list) or has_lone_surrogate(summary):
         return FAILED
-    summary = summary.strip()
+    summary = unicodedata.normalize("NFC", summary).strip()
     if len(summary) > SUMMARY_MAX:
         return FAILED
     allowed, seen, out = set(other_topics), set(), []
     for a in analogs:
         if not isinstance(a, dict) or not isinstance(a.get("topic"), str) or not isinstance(a.get("text"), str):
             continue
-        topic, text = a["topic"], a["text"].strip()
+        if has_lone_surrogate(a["text"]):           # UTF-8 로 내보낼 수 없는 글이다. 이 문단의 출력이 깨진 것으로 본다
+            return FAILED
+        topic, text = unicodedata.normalize("NFC", a["topic"]), unicodedata.normalize("NFC", a["text"]).strip()
         if topic not in allowed or topic in seen or not text or len(text) > ANALOG_TEXT_MAX:
             continue
         seen.add(topic)
@@ -85,4 +95,10 @@ def parse(raw: str, other_topics: Sequence[str]) -> Hypothesis:
 
 def write_hypothesis(complete: Callable[[str], str], topic: str, other_topics: Sequence[str],
                      heading_path: Sequence[str], text: str) -> Hypothesis:
-    return parse(complete(prompt_for(topic, other_topics, heading_path, text)), other_topics)
+    try:
+        raw = complete(prompt_for(topic, other_topics, heading_path, text))
+    except LLMError as e:
+        if e.kind in OUTPUT_ERRORS:
+            return FAILED
+        raise
+    return parse(raw, other_topics)

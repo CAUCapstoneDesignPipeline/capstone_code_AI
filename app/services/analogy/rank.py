@@ -4,12 +4,16 @@
 지시문은 실험(prompts/pick.v1.md)에서 검증한 것을 계약의 입출력(주제 이름)에 맞게 옮겼다.
 
 모델이 입력에 없던 id 를 쓰거나 같은 id 를 두 번 쓰면 그것만 버린다. 모양이 어긋나거나(ranked 가 목록이 아님) 낸 id 가 하나도 쓸 수 없으면 status=failed 다.
-제공자 오류·시간 초과(LLMError)는 그대로 올려 요청 전체의 오류가 되게 한다.
+모델이 그 질의의 답을 거절했거나 답이 중간에 끊긴 것(LLMError 의 refusal · invalid_output)도 그 질의만 status=failed 다.
+제공자 오류·한도·시간 초과(그 밖의 LLMError)는 그대로 올려 요청 전체의 오류가 되게 한다.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from app.services.llm import LLMError
+
+from .client import OUTPUT_ERRORS
 from .llm_json import extract_json, render_prompt
 
 RANKED_MAX = 10
@@ -77,4 +81,10 @@ def parse(raw: str, candidates: Sequence[Candidate]) -> Ranking:
 
 def rank_candidates(complete: Callable[[str], str], topic: str, heading_path: Sequence[str], text: str,
                     candidates: Sequence[Candidate]) -> Ranking:
-    return parse(complete(prompt_for(topic, heading_path, text, candidates)), candidates)
+    try:
+        raw = complete(prompt_for(topic, heading_path, text, candidates))
+    except LLMError as e:
+        if e.kind in OUTPUT_ERRORS:
+            return FAILED
+        raise
+    return parse(raw, candidates)

@@ -14,6 +14,10 @@ from dataclasses import dataclass
 
 from app.services.llm import LLMConfig, LLMError
 
+# LLMError.kind 가운데 그 호출의 모델 출력만 어긋난 것 (모델의 거절, 출력 한도 등으로 중간에 끊긴 답). 묶음 요청에서는 그 항목만 실패로 답한다.
+# 나머지(timeout · rate_limit · auth · provider)는 제공자 쪽 문제라 요청 전체의 오류다
+OUTPUT_ERRORS = ("invalid_output", "refusal")
+
 
 @dataclass(frozen=True)
 class Completion:

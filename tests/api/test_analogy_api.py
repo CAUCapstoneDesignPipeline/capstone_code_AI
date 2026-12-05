@@ -432,14 +432,45 @@ def test_hypotheses_topics_the_request_did_not_list_are_dropped():
 
 @pytest.mark.parametrize("error, status, code", [
     (LLMError("timeout"), 504, "MODEL_TIMEOUT"), (LLMError("rate_limit"), 429, "AI_BUSY"), (LLMError("auth"), 503, "SERVICE_UNAVAILABLE"),
-    (LLMError("provider"), 502, "MODEL_PROVIDER_ERROR"), (LLMError("invalid_output"), 502, "INVALID_MODEL_OUTPUT"),
-    (LLMError("refusal"), 502, "INVALID_MODEL_OUTPUT")])
+    (LLMError("provider"), 502, "MODEL_PROVIDER_ERROR")])
 def test_a_provider_error_or_timeout_is_an_error_for_the_whole_request(error, status, code):
     req = hypotheses_req(3)
     llm = FakeLLM(lambda prompt: error if req["paragraphs"][2]["text"] in prompt else GEN_ANSWER)
     with TestClient(make(hypotheses=llm)) as c:
         r = post(c, PATHS[HYPOTHESES], req)
     assert r.status_code == status and err(r) == code
+
+
+@pytest.mark.parametrize("error", [LLMError("refusal", "category=x"), LLMError("invalid_output", "stop_reason=max_tokens")])
+def test_hypotheses_a_refused_or_cut_off_answer_fails_only_that_paragraph(error):
+    """계약: 한 문단의 모델 출력만 어긋나면 그 문단만 failed. 모델이 한 문단을 거절했거나 답이 출력 한도에서 끊겨도 나머지 문단의 결과를 버리지 않는다."""
+    req = hypotheses_req(3)
+    llm = FakeLLM(lambda prompt: error if req["paragraphs"][2]["text"] in prompt else GEN_ANSWER)
+    with TestClient(make(hypotheses=llm)) as c:
+        r = post(c, PATHS[HYPOTHESES], req)
+    assert r.status_code == 200, r.text
+    h = r.json()["hypotheses"]
+    assert [x["status"] for x in h] == ["generated", "generated", "failed"] and h[2] == {"paragraphId": req["paragraphs"][2]["paragraphId"], "status": "failed", "summary": "", "analogs": []}
+    assert "usage" not in r.json()                                  # 오류로 끝난 호출의 토큰은 셀 수 없다
+
+
+def test_hypotheses_every_paragraph_refused_is_still_a_200_with_all_failed():
+    with TestClient(make(hypotheses=FakeLLM(LLMError("refusal")))) as c:
+        r = post(c, PATHS[HYPOTHESES], hypotheses_req(2))
+    assert r.status_code == 200 and [x["status"] for x in r.json()["hypotheses"]] == ["failed", "failed"]
+
+
+def test_hypotheses_text_that_is_not_nfc_or_not_utf8_never_reaches_the_response():
+    import unicodedata
+    nfd = json.dumps({"summary": unicodedata.normalize("NFD", "독점을 상한으로 끊는다"), "analogs": [{"topic": "운영체제", "text": unicodedata.normalize("NFD", "선점한다")}]}, ensure_ascii=False)
+    req = hypotheses_req(2)
+    llm = FakeLLM(lambda prompt: nfd if req["paragraphs"][0]["text"] in prompt else '{"summary": "요약 \\ud83d", "analogs": []}')
+    with TestClient(make(hypotheses=llm)) as c:
+        r = post(c, PATHS[HYPOTHESES], req)
+    assert r.status_code == 200, r.text
+    first, second = r.json()["hypotheses"]
+    assert (first["summary"], first["analogs"][0]["text"]) == ("독점을 상한으로 끊는다", "선점한다")          # NFC 로 맞춰 준다 (BE 가 그대로 임베딩 요청에 싣는다)
+    assert second["status"] == "failed"                             # 짝 없는 surrogate: 요청 전체 502 가 아니라 그 문단만
 
 
 def test_the_whole_request_has_one_time_limit_even_with_many_paragraphs(monkeypatch):
@@ -551,6 +582,15 @@ def test_rankings_a_provider_error_is_an_error_for_the_whole_request():
     assert r.status_code == 504 and err(r) == "MODEL_TIMEOUT"
 
 
+@pytest.mark.parametrize("error", [LLMError("refusal"), LLMError("invalid_output", "finish_reason=MAX_TOKENS")])
+def test_rankings_a_refused_or_cut_off_answer_fails_only_that_query(error):
+    req = rank_req(3, k=3)
+    ids = [c["candidateId"] for c in req["queries"][0]["candidates"]]
+    llm = FakeLLM(lambda p: error if "질의 1" in p else ranked_answer(ids))
+    with TestClient(make(rank=llm)) as c:
+        r = post(c, PATHS[RANK], req)
+    assert r.status_code == 200, r.text
+    assert [(x["status"], x["ranked"]) for x in r.json()["rankings"]] == [("ranked", ids), ("failed", []), ("ranked", ids)]
 
 
 # ======================================================================== LLM 동시 호출 상한
