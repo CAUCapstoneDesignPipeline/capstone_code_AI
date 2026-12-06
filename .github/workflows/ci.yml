@@ -3,15 +3,16 @@ name: ci
 
 on:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
   workflow_call:
 
 permissions:
   contents: read
 
+# 다른 워크플로가 부른 실행은 github.workflow 가 호출한 쪽 이름이라, push 로 뜬 CI 와 서로 취소하지 않는다.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
