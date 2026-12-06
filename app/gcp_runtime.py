@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import Request
 
 from app.api.v1.deps import UUID_RE
+from app.api.v1.embeddings import REQUEST_LOG_RE
 from app.core.config import Settings
 from app.core.errors import AiError, error_response, new_request_id
 from app.main import create_app
@@ -25,11 +26,33 @@ class DiagnosticFilter(logging.Filter):
         return True
 
 
-def production_app():
+class RequestLogOnly(logging.Filter):
+    """임베딩 요청 기록 줄(숫자·고정 낱말·UUID 뿐)만 통과시킨다. 다른 메시지는 이 통로로 나가지 않는다."""
+
+    def filter(self, record):
+        return record.exc_info is None and REQUEST_LOG_RE.fullmatch(record.getMessage()) is not None
+
+
+def configure_logging():
     # SDK/config errors can embed response bodies. Runtime logs contain no raw diagnostics.
     handler = logging.StreamHandler()
     handler.addFilter(DiagnosticFilter())
     logging.basicConfig(handlers=[handler], level=logging.WARNING, force=True)
+    # The one narrow lane: per-request embedding timings, so operators can read them. Own handler, no DiagnosticFilter,
+    # but only lines of the fixed numeric format pass; the root handler never sees them (propagate=False).
+    lane = logging.getLogger("app.embeddings")
+    for old in list(lane.handlers):
+        lane.removeHandler(old)
+    request_handler = logging.StreamHandler()
+    request_handler.setLevel(logging.INFO)
+    request_handler.addFilter(RequestLogOnly())
+    lane.addHandler(request_handler)
+    lane.setLevel(logging.INFO)
+    lane.propagate = False
+
+
+def production_app():
+    configure_logging()
     settings = replace(Settings.from_env(), concept_cache=None, relation_cache=None,
                        explain_cache=None, verify_cache=None, dev_ui=False)
     app = create_app(settings)

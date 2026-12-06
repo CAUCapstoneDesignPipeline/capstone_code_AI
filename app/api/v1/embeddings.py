@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import re
 import threading
 import time
 import unicodedata
@@ -17,10 +18,16 @@ from app.schemas.embeddings import EmbeddedItem, EmbeddingsRequest, EmbeddingsRe
 from app.schemas.extract import ResponseMeta
 from app.services.embeddings import EmbeddingError
 
-from .deps import common_checks, parse_model, read_json_body, require_uuid_header
+from .deps import UUID_RE, common_checks, parse_model, read_json_body, require_uuid_header
 
 router = APIRouter()
 log = logging.getLogger("app.embeddings")
+
+# 요청별 기록 한 줄의 형식. 운영(gcp_runtime)은 다른 로그를 가리면서 이 형식의 줄만 그대로 내보내므로, 칸은 숫자·고정 낱말·UUID 뿐이다.
+OUTCOMES = ("computed", "disconnected", "expired", "timeout", "too_large", "invalid_output", "cancelled", "error")
+REQUEST_LOG_RE = re.compile(
+    r"임베딩 요청 request_id=(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|na)"
+    rf" outcome=(?:{'|'.join(OUTCOMES)}) lock_wait_ms=(?:\d+|na) compute_ms=(?:\d+|na) texts=\d+ tokens=(?:\d+|na) chars=\d+")
 
 LOCK_POLL_S = 0.05      # 잠금을 기다리는 동안 연결이 끊겼는지 보는 간격
 
@@ -157,7 +164,10 @@ async def embeddings(request: Request):
 def _log_request(request: Request, texts: int, chars: int, stat: dict):
     ok = stat["outcome"] == "computed"
     # tokens: 이번 요청에서 토큰을 센 글의 합 (캐시에 있던 글은 세지 않는다). 토큰을 세지 않는 embedder 면 na — chars 로 가늠한다.
-    lock_wait, compute, tokens = ("na" if stat[k] is None else stat[k] for k in ("lock_wait_ms", "compute_ms", "tokens"))
+    lock_wait, compute, tokens = (stat[k] if isinstance(stat[k], int) else "na" for k in ("lock_wait_ms", "compute_ms", "tokens"))
+    # request_id 는 클라이언트가 보낸 헤더일 수 있다. UUID 형식일 때만 적는다 (소문자로 통일).
+    rid = getattr(request.state, "request_id", None)
+    rid = rid.lower() if isinstance(rid, str) and UUID_RE.fullmatch(rid) else "na"
     (log.info if ok else log.warning)(
         "임베딩 요청 request_id=%s outcome=%s lock_wait_ms=%s compute_ms=%s texts=%d tokens=%s chars=%d",
-        getattr(request.state, "request_id", "na"), stat["outcome"], lock_wait, compute, texts, tokens, chars)
+        rid, stat["outcome"], lock_wait, compute, texts, tokens, chars)

@@ -238,7 +238,19 @@ def test_response_vectors_equal_direct_embed(client):
     assert r.json()["items"] == post(client).json()["items"]
 
 
-def test_request_log_has_numbers_not_text(caplog):
+@pytest.fixture
+def lane_open(monkeypatch):
+    """gcp_runtime 이 한 번이라도 불렸으면 (다른 테스트가 불러도 된다) 로깅이 운영 설정으로 바뀌어 있다: app.embeddings 는 전용 통로라
+    caplog 에 닿지 않고, 루트 핸들러는 메시지를 고정 문구로 바꾼다. 이 테스트들은 기록 줄 자체를 봐야 하므로 그 설정을 걷어 둔다."""
+    import logging
+    from app.gcp_runtime import DiagnosticFilter
+    lane, root = logging.getLogger("app.embeddings"), logging.getLogger()
+    monkeypatch.setattr(lane, "propagate", True)
+    monkeypatch.setattr(lane, "handlers", [])
+    monkeypatch.setattr(root, "handlers", [h for h in root.handlers if not any(isinstance(f, DiagnosticFilter) for f in h.filters)])
+
+
+def test_request_log_has_numbers_not_text(caplog, lane_open):
     class WithTokens(Counting):
         last_tokens = 11
 
@@ -260,7 +272,7 @@ def test_request_log_has_numbers_not_text(caplog):
         assert word not in everything
 
 
-def test_request_log_for_disconnected_request(monkeypatch, caplog):
+def test_request_log_for_disconnected_request(monkeypatch, caplog, lane_open):
     with caplog.at_level("INFO", logger="app.embeddings"):
         status, embedder, _ = _disconnect_while_waiting_for_lock(monkeypatch, poll_s=0.05)
     lines = [rec.getMessage() for rec in caplog.records if rec.name == "app.embeddings"]
