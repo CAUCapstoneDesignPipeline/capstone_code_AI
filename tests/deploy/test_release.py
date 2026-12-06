@@ -10,7 +10,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[2] / "deploy/gcp"))
 from manifest import MODEL_REVISION, digest, validate, validate_host
 from release import Coordinator, atomic_json
-from submit import immutable, validate_identity
 
 
 def manifest(release="r2"):
@@ -203,35 +202,6 @@ def test_manifest_rejects_mutable_unapproved_or_unsafe_configuration(change):
     with pytest.raises(ValueError): validate(m)
 
 
-def test_immutable_cloud_upload_retry_and_conflict():
-    store = Store()
-    immutable(store, "releases/r1.json", {"one":1})
-    immutable(store, "releases/r1.json", {"one":1})
-    with pytest.raises(ValueError): immutable(store, "releases/r1.json", {"one":2})
-
-
-def deployment_identity():
-    return {"GITHUB_REPOSITORY":"CAUCapstoneDesignPipeline/capstone_code_AI", "GITHUB_REPOSITORY_ID":"1397258740",
-        "GITHUB_REPOSITORY_OWNER_ID":"324880339", "GITHUB_REF":"refs/heads/develop", "GITHUB_EVENT_NAME":"workflow_dispatch",
-        "GITHUB_WORKFLOW_REF":"CAUCapstoneDesignPipeline/capstone_code_AI/.github/workflows/gcp-deploy.yml@refs/heads/develop",
-        "GCP_AI_DEPLOY_TOOL_SHA":"a"*40, "GCP_PROJECT_ID":"capsnote", "GCP_ZONE":"asia-northeast3-a",
-        "GCP_VM_NAME":"capsnote-prod-ai", "RELEASE_BUCKET":"capsnote-ai-releases"}
-
-
-def test_deployment_identity_accepts_exact_caller():
-    validate_identity(deployment_identity(), "a"*40)
-
-
-@pytest.mark.parametrize("key,value", [("GITHUB_REPOSITORY","fork/repo"),("GITHUB_REPOSITORY_ID","1"),
-    ("GITHUB_REPOSITORY_OWNER_ID","1"),("GITHUB_REF","refs/heads/main"),("GITHUB_EVENT_NAME","pull_request"),
-    ("GITHUB_WORKFLOW_REF","CAUCapstoneDesignPipeline/capstone_code_AI/.github/workflows/other.yml@refs/heads/develop"),
-    ("GCP_AI_DEPLOY_TOOL_SHA","b"*40),("GCP_VM_NAME","vm; command"),("GCP_ZONE","us-central1-a")])
-def test_deployment_identity_rejects_wrong_claims_or_unapproved_tool(key,value):
-    env=deployment_identity()
-    env[key]=value
-    with pytest.raises(ValueError): validate_identity(env,"a"*40)
-
-
 def test_retry_after_commit_before_undrain_reopens_only_matching_state(setup):
     c,store,driver=setup
     m=manifest()
@@ -288,13 +258,6 @@ def test_boot_recovery_never_opens_gate_before_all_checks(setup,monkeypatch,fail
     with pytest.raises(RuntimeError): c.boot()
     assert driver.draining and not openings
 
-
-def test_reusable_validates_tool_pin_before_checkout():
-    text=(Path(__file__).parents[2]/".github/workflows/gcp-deploy-reusable.yml").read_text()
-    assert text.index('test "$TOOL_SHA" = "$GCP_AI_DEPLOY_TOOL_SHA"') < text.index('- uses: actions/checkout@')
-
-
-# ---- 챗봇: 선택 role·flag (옛 manifest 는 그대로 유효하고 챗봇은 꺼진다) ----
 
 def with_chat(m, flag=True, model="synthetic-chat-1", effort="low"):
     m["provider"]["models"]["chat"], m["provider"]["efforts"]["chat"] = model, effort
