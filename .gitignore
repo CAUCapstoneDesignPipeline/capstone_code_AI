@@ -14,3 +14,6 @@ __pycache__/
 experiments/analogy/gold/
 experiments/analogy/samples/
 experiments/analogy/out/
+
+# 전에 배운 내용 알림 측정: 개인 노트에서 나온 기록·판정 결과는 저장소에 넣지 않는다
+experiments/reminder/out/
