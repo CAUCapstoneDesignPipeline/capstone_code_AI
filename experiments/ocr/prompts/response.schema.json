@@ -1,0 +1,30 @@
+{
+  "type": "object",
+  "properties": {
+    "markdown": {
+      "type": "string",
+      "description": "쪽의 Markdown. 읽지 못한 자리마다 [읽지 못함]"
+    },
+    "unreadable": {
+      "type": "array",
+      "description": "markdown의 [읽지 못함]과 같은 수, 같은 순서",
+      "items": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "description": "짧은 이유. 예: 가려짐, 흐림, 흘려 씀"
+          },
+          "hint": {
+            "type": "string",
+            "description": "그 자리가 쪽의 어디쯤인지 한 구절"
+          }
+        },
+        "required": ["reason", "hint"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["markdown", "unreadable"],
+  "additionalProperties": false
+}
