@@ -34,6 +34,9 @@
                           단계마다 따로 정한다: AI_ANALOGY_HYPOTHESES_LLM_* (가상 대응) · AI_ANALOGY_RANK_LLM_* (고르기) · AI_ANALOGY_MAP_LLM_* (대응 작성) · AI_ANALOGY_VERIFY_LLM_* (검사)
                           의 _PROVIDER / _MODEL / _EFFORT (기본 effort medium, 세 제공자 모두에 넘긴다). 검사 모델은 대응 작성 모델과 달라야 한다 (같으면 검사 요청이 422)
   AI_ANALOGY_LLM_MAX_CONCURRENCY  비슷한 개념 추천이 프로세스 전체에서 동시에 내보내는 LLM 호출 수 (기본 16). 한 요청이 문단마다 동시에 부르므로 요청 수(AI_MAX_INFLIGHT)와 따로 묶는다. 자리를 기다리다 요청 시간 제한을 넘기면 504 MODEL_TIMEOUT
+  AI_CONVERSION_LLM       1 이면 쪽 이미지 변환(POST /conversions/pages, profile conversion-handwriting-llm-1)을 켠다 (기본 0 — 쪽 이미지가 LLM 제공자로 나가고 호출마다 비용이 든다).
+                          모델은 AI_CONVERSION_HANDWRITING_LLM_PROVIDER · _MODEL (둘 다 있어야 한다. 다른 역할의 설정이나 코드의 기본 모델로 물러나지 않는다) 과 _EFFORT (기본 medium).
+                          설정이나 제공자 키가 없으면 켜져 있어도 이 경로만 준비되지 않아 503 이다
   AI_EMBEDDING_PROFILES   켤 임베딩 profile id, 쉼표로 구분 (기본 없음)
   AI_DEV_UI               1 이면 개발용 playground (/dev/) 를 붙인다. 배포에서는 켜지 않는다
 
@@ -50,6 +53,7 @@ from app.services.relations import Limits
 API_PREFIX = "/internal/v1"
 SCHEMA_VERSION = "1.0"
 MAX_BODY_BYTES = 2 * 1024 * 1024        # 요청 본문 2 MiB
+CONVERSION_MAX_BODY_BYTES = 6 * 1024 * 1024     # 쪽 이미지 변환(POST /conversions/pages)만 6 MiB: 이미지 4 MiB 의 base64 가 약 5.34 MiB 다
 REQUEST_TIMEOUT_S = 115                 # AI 전체 처리 (BE 호출 제한 130s 안쪽)
 EMBEDDING_TIMEOUT_S = 30
 
@@ -152,6 +156,7 @@ class Settings:
     dev_ui: bool = False
     analogy_llm: bool = False                  # AI_ANALOGY_LLM: 비슷한 개념 추천 (기본 꺼짐)
     analogy_llm_max_concurrency: int = 16      # AI_ANALOGY_LLM_MAX_CONCURRENCY: 비슷한 개념 추천의 LLM 동시 호출 수 (프로세스 전체)
+    conversion_llm: bool = False               # AI_CONVERSION_LLM: 쪽 이미지 변환 (기본 꺼짐)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -176,4 +181,5 @@ class Settings:
             dev_ui=env("AI_DEV_UI", "0") == "1",
             analogy_llm=env("AI_ANALOGY_LLM", "0") == "1",
             analogy_llm_max_concurrency=max(1, int(env("AI_ANALOGY_LLM_MAX_CONCURRENCY", "16"))),
+            conversion_llm=env("AI_CONVERSION_LLM", "0") == "1",
         )

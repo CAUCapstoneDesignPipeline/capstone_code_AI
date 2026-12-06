@@ -67,8 +67,8 @@ def _reject_duplicate_keys(pairs):
     return dict(pairs)
 
 
-async def read_json_body(request: Request) -> dict:
-    """미디어 타입 → 크기 → X-Input-SHA256 → UTF-8 → JSON(중복 key·lone surrogate 거부) 순서로 검사한다."""
+async def read_json_body(request: Request, max_bytes: int = MAX_BODY_BYTES) -> dict:
+    """미디어 타입 → 크기 → X-Input-SHA256 → UTF-8 → JSON(중복 key·lone surrogate 거부) 순서로 검사한다. 본문 상한은 operation 마다 정한다 (기본 2 MiB)."""
     media, _, params = request.headers.get("content-type", "").partition(";")
     charset = re.search(r"charset=([\w-]+)", params, re.I)
     encoding = request.headers.get("content-encoding", "identity").lower()
@@ -76,10 +76,10 @@ async def read_json_body(request: Request) -> dict:
             or encoding != "identity":
         raise AiError("UNSUPPORTED_MEDIA_TYPE")
     length = request.headers.get("content-length")
-    if length and length.isdigit() and int(length) > MAX_BODY_BYTES:
+    if length and length.isdigit() and int(length) > max_bytes:
         raise AiError("INPUT_TOO_LARGE", [("body", "too_large")])
     raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
+    if len(raw) > max_bytes:
         raise AiError("INPUT_TOO_LARGE", [("body", "too_large")])
 
     given = request.headers.get("x-input-sha256")
