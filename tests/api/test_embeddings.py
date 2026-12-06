@@ -86,3 +86,32 @@ def test_hash_embedder_similarity():
     a, b, c = e.embed(["페이지 캐시", "페이지 캐시와 버퍼", "Bellman equation"])
     cos = lambda x, y: sum(p * q for p, q in zip(x, y))
     assert cos(a, b) > cos(a, c)
+
+
+def test_embeddings_skip_work_after_deadline(monkeypatch):
+    """잠금을 기다리다 마감을 넘긴 요청은 504 로 답하고, 잠금이 풀린 뒤에도 그 요청의 계산은 하지 않는다."""
+    import time
+    import app.api.v1.embeddings as api
+
+    calls = []
+
+    class Counting(HashEmbedder):
+        def embed(self, texts):
+            calls.append(len(texts))
+            return super().embed(texts)
+
+    monkeypatch.setattr(api, "EMBEDDING_TIMEOUT_S", 0.3)
+    s = Settings(service_token=TOKEN, concept_idf=Path("does-not-exist.json"))
+    with TestClient(create_app(s, embedders={PROFILE: Counting(dims=256)})) as c:
+        lock = c.app.state.embed_lock
+        lock.acquire()
+        try:
+            r = post(c)
+            assert r.status_code == 504 and r.json()["error"]["code"] == "MODEL_TIMEOUT"
+        finally:
+            lock.release()
+        time.sleep(0.2)                     # 포기한 요청의 스레드가 남아 있었다면 이때 잠금을 잡아 계산했을 것이다
+        assert calls == []
+        r = post(c)
+        assert r.status_code == 200, r.text
+        assert calls == [2]

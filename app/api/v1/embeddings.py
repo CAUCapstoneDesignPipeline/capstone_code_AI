@@ -19,6 +19,10 @@ from .deps import common_checks, parse_model, read_json_body, require_uuid_heade
 router = APIRouter()
 
 
+class _Expired(Exception):
+    """임베딩 잠금을 기다리다 이 요청의 마감을 넘겼다."""
+
+
 @router.post("/embeddings", response_model=EmbeddingsResponse, operation_id="createEmbeddings")
 async def embeddings(request: Request):
     t0 = time.monotonic()
@@ -50,12 +54,22 @@ async def embeddings(request: Request):
     if state.inflight.locked():
         raise AiError("AI_BUSY", retry_after=1)
     async with state.inflight:
+        deadline = time.monotonic() + EMBEDDING_TIMEOUT_S
+
         def work():
-            with state.embed_lock:
+            # 마감을 넘긴 요청은 계산하지 않는다. wait_for 는 기다리기만 그만두고 스레드는 남으므로, 막아 두지 않으면
+            # 이미 504 로 답한 요청이 뒤늦게 잠금을 잡아 계산하고 그 뒤의 요청이 다시 마감을 넘기는 일이 이어진다.
+            if not state.embed_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+                raise _Expired()
+            try:
+                if time.monotonic() >= deadline:
+                    raise _Expired()
                 return embedder.embed([it.text for it in req.items])
+            finally:
+                state.embed_lock.release()
         try:
-            vectors = await asyncio.wait_for(run_in_threadpool(work), EMBEDDING_TIMEOUT_S)
-        except asyncio.TimeoutError:
+            vectors = await asyncio.wait_for(run_in_threadpool(work), max(0.0, deadline - time.monotonic()))
+        except (asyncio.TimeoutError, _Expired):
             raise AiError("MODEL_TIMEOUT")
         except EmbeddingError as e:
             if e.kind == "too_large":       # 토큰 한도 초과: 잘라서 성공하지 않는다 (§6)
