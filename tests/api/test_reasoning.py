@@ -233,13 +233,48 @@ def test_note_links_accepted(client):
     plain, r = call(), call(accepted=accepted)
     assert plain.status_code == 200 and plain.json()["accepted"] == []
     assert r.status_code == 200, r.text
-    assert r.json()["links"] == plain.json()["links"]                        # 아직 경로 후보의 재료로 쓰지 않는다
+    assert r.json()["links"] == plain.json()["links"]                        # accepted 필드는 경로 후보를 바꾸지 않는다 (재료는 본문 블록)
     # 기댄 노트가 요청에 없는 지식은 판정하지 않고 뺀다. 양 끝 표기가 느슨하게 같으면 이름은 첫 표기 하나다
     assert r.json()["accepted"] == [{"id": accepted[0]["id"], "keyword": "로그 버퍼 · 복구", "status": "live"},
                                     {"id": accepted[1]["id"], "keyword": "WAL", "status": "evidence_lost"}]
     dup = call(accepted=[accepted[0], accepted[0]])
     assert dup.status_code == 422 and code(dup) == "INVALID_REFERENCE"
     assert call(accepted=[dict(accepted[0], labels=[])]).status_code == 400  # 경로 표기가 없으면 스키마 위반
+
+
+# FE 가 추천 카드를 노트로 끌어다 놓을 때 본문에 넣는 블록 (BE #142 댓글의 형식: 첫 줄 고정, 줄 사이 빈 인용 줄, URL 은 autolink)
+DROPPED = ("\n> **새로 이해한 지식**\n>\n> **로그 버퍼는 복구에 쓰인다.**\n>\n> A · 로그 버퍼는 메모리에 있다. (WAL)\n>\n"
+           "> B · WAL은 복구를 위해 쓰인다. (저널링)\n>\n> 외부 · WAL은 장애 뒤 복구에 쓰는 로그다.\n>\n> <https://example.com/wal>\n")
+
+
+def test_note_links_dropped_block_is_material(client):
+    """'이해함' 으로 끌어다 놓은 블록은 본문이라 새 추천의 재료가 된다 (#33, BE #142): 블록에만 나온 개념으로 다른 노트와 이어진다."""
+    ids = {k: str(uuid.uuid5(uuid.NAMESPACE_URL, k)) for k in ("a", "e")}
+    other = "# 장애 대응\n\n**복구**는 장애 대응의 일부다. 장애 대응은 서비스를 되살린다.\n"
+    snap = lambda k, b: {"noteId": ids[k], "noteVersion": 1, "inputRevision": 1, "title": k, "body": b,
+                         "bodySha256": sha(b), "topic": {"id": None, "name": "미분류"}}
+    policy = {"version": "p1", "relationTypes": [{"code": c, "label": c, "description": c} for c in
+                                                 ("is_a", "part_of", "used_for", "analogous_to")],
+              "compositionRules": [{"firstType": "used_for", "secondType": "part_of", "resultType": "used_for"}]}
+
+    def links(body):
+        ctx = dict(CONTEXT, stageExecutionId=str(uuid.uuid4()), noteId=ids["a"], noteVersion=1, inputRevision=1)
+        r = post(client, "/note-links", {"context": ctx, "profileVersion": "links-det-1", "note": snap("a", body),
+                                         "candidates": [snap("e", other)], "policy": policy, "k": 5, "minConfidence": 0.0})
+        assert r.status_code == 200, r.text
+        return r.json()["links"]
+
+    assert links(NOTES["a"]) == []                                          # 블록 전: 공유 개념이 없다
+    body = NOTES["a"] + DROPPED
+    [link] = links(body)
+    assert link["noteId"] == ids["e"] and [b["label"] for b in link["bridges"]] == ["복구"]
+    path = next(p for p in link["paths"] if p["target"] == "장애 대응")
+    assert (path["source"], path["bridge"], path["proposedTypeCode"]) == ("WAL", "복구", "used_for")
+    s1 = path["steps"][0]
+    assert s1["noteId"] == ids["a"] and all(e["quote"] in DROPPED for e in s1["evidence"])   # 첫 단계의 근거가 블록 안이다
+    u = body.encode("utf-16-le")
+    for e in s1["evidence"]:
+        assert u[2 * e["startOffset"]:2 * e["endOffset"]].decode("utf-16-le") == e["quote"]
 
 
 class FakeLLM:

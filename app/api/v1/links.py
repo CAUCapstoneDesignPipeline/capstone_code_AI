@@ -98,7 +98,7 @@ async def note_links(request: Request):
         return out
 
     links = await run(request, profile, work)
-    # 받아들인 지식: 지금은 기댄 구간이 살아 있는지와 키워드 이름만 돌려준다. 경로 후보의 재료로는 아직 쓰지 않는다 (#33)
+    # 받아들인 지식: 기댄 구간이 살아 있는지와 키워드 이름만 돌려준다. 경로 후보의 재료는 노트 본문에 끌어다 놓은 블록이다 (#33, docs/be-integration.md)
     accepted = request_states([a.model_dump() for a in req.accepted], {k.lower(): d.body for k, d in snapshots.items()})
     typed = "typer" in profile.requires
     model = f"{profile.model}:{state.typer.model}" if typed else None
