@@ -30,6 +30,10 @@
                           실행 중에는 PUT /internal/v1/pipeline 으로 바꾼다 (이 프로세스에서만, 다시 시작하면 이 값으로 돌아온다)
   AI_EXTERNAL_LLM         1 이면 외부 지식(/external-knowledge, 웹 검색) 을 켠다 (기본 0 — 비용·한도 결정 뒤 배포에서 명시적으로 켠다). 모델은 AI_EXTERNAL_LLM_PROVIDER / _MODEL / _EFFORT (anthropic 만, 기본 effort medium)
   AI_CHAT_LLM             1 이면 챗봇(/chat) 을 켠다 (기본 0 — 관계 판정 LLM 처럼 배포에서 명시적으로 켠다). 모델은 AI_CHAT_LLM_PROVIDER / _MODEL / _EFFORT (기본 anthropic claude-sonnet-5-5, effort low)
+  AI_ANALOGY_LLM          1 이면 비슷한 개념 추천(/analogy/*, /verifications/analogies)을 켠다 (기본 0 — 노트 문단이 LLM 제공자로 나가고 호출마다 비용이 든다). 문단 분할은 모델을 부르지 않지만 같은 스위치를 따른다.
+                          단계마다 따로 정한다: AI_ANALOGY_HYPOTHESES_LLM_* (가상 대응) · AI_ANALOGY_RANK_LLM_* (고르기) · AI_ANALOGY_MAP_LLM_* (대응 작성) · AI_ANALOGY_VERIFY_LLM_* (검사)
+                          의 _PROVIDER / _MODEL / _EFFORT (기본 effort medium, 세 제공자 모두에 넘긴다). 검사 모델은 대응 작성 모델과 달라야 한다 (같으면 검사 요청이 422)
+  AI_ANALOGY_LLM_MAX_CONCURRENCY  비슷한 개념 추천이 프로세스 전체에서 동시에 내보내는 LLM 호출 수 (기본 8). 한 요청이 문단마다 동시에 부르므로 요청 수(AI_MAX_INFLIGHT)와 따로 묶는다. 자리를 기다리다 요청 시간 제한을 넘기면 504 MODEL_TIMEOUT
   AI_EMBEDDING_PROFILES   켤 임베딩 profile id, 쉼표로 구분 (기본 없음)
   AI_DEV_UI               1 이면 개발용 playground (/dev/) 를 붙인다. 배포에서는 켜지 않는다
 
@@ -146,6 +150,8 @@ class Settings:
     verify_cache: Path | None = Path("data/private/cache/verifications")
     embedding_profiles: tuple[str, ...] = ()
     dev_ui: bool = False
+    analogy_llm: bool = False                  # AI_ANALOGY_LLM: 비슷한 개념 추천 (기본 꺼짐)
+    analogy_llm_max_concurrency: int = 8       # AI_ANALOGY_LLM_MAX_CONCURRENCY: 비슷한 개념 추천의 LLM 동시 호출 수 (프로세스 전체)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -168,4 +174,6 @@ class Settings:
             verify_cache=Path(env("AI_VERIFY_CACHE", "data/private/cache/verifications")),
             embedding_profiles=tuple(p.strip() for p in env("AI_EMBEDDING_PROFILES", "").split(",") if p.strip()),
             dev_ui=env("AI_DEV_UI", "0") == "1",
+            analogy_llm=env("AI_ANALOGY_LLM", "0") == "1",
+            analogy_llm_max_concurrency=max(1, int(env("AI_ANALOGY_LLM_MAX_CONCURRENCY", "8"))),
         )

@@ -2,9 +2,15 @@ data/
 # 대표 사례는 직접 쓴 예시 노트라 저장소에 넣는다 (개인 노트 아님)
 !docs/team/data/
 .env
+.env.experiments
 .DS_Store
 __pycache__/
 .pytest_cache/
 .venv/
 
 /.local/
+
+# 비슷한 개념 추천 실험: 개인 노트에서 나온 정답·표본·결과는 저장소에 넣지 않는다
+experiments/analogy/gold/
+experiments/analogy/samples/
+experiments/analogy/out/

@@ -1,0 +1,30 @@
+{
+  "name": "r3",
+  "segment": {
+    "merge_short": false
+  },
+  "select": {
+    "mode": "all",
+    "max_per_note": null,
+    "prompt": null
+  },
+  "gen": {
+    "prompt": "experiments/analogy/prompts/gen.v1.md"
+  },
+  "rank": {
+    "mode": "fused"
+  },
+  "pick": {
+    "top_n": 50,
+    "cand_chars": 700,
+    "prompt": "experiments/analogy/prompts/pick.v1.md"
+  },
+  "write": {
+    "per_query": 1,
+    "per_note": 3,
+    "prompt": "experiments/analogy/prompts/write.v2.md"
+  },
+  "index": {
+    "mode": "raw"
+  }
+}
