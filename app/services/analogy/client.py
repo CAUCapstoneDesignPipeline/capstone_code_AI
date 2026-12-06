@@ -4,6 +4,9 @@
 어댑터와 달리 토큰 사용량도 돌려준다(계약 응답의 usage). 추론량(effort)은 anthropic 호출에만 적용한다.
 호출한 글(프롬프트)과 받은 글은 로그에 남기지 않는다.
 
+시간 초과: SDK 의 시간 초과 예외와 HTTP 408·504 를 timeout 으로 분류한다(계약의 504 MODEL_TIMEOUT). google SDK 는 제한 시간을 서버에도
+알리므로(X-Server-Timeout) 제한을 넘기면 서버가 504 DEADLINE_EXCEEDED 로 답한다.
+
 동시 호출 상한: 한 요청이 문단마다 LLM 을 동시에 부르므로, 프로세스 전체에서 동시에 나가는 호출 수를 Meter 가 받는 자리(slots)로 묶는다.
 자리를 기다리다 요청의 마감(deadline)을 넘기면 부르지 않고 LLMError("timeout") 이다 (요청 전체의 시간 초과와 같은 오류).
 """
@@ -17,6 +20,12 @@ from app.services.llm import LLMConfig, LLMError
 # LLMError.kind 가운데 그 호출의 모델 출력만 어긋난 것 (모델의 거절, 출력 한도 등으로 중간에 끊긴 답). 묶음 요청에서는 그 항목만 실패로 답한다.
 # 나머지(timeout · rate_limit · auth · provider)는 제공자 쪽 문제라 요청 전체의 오류다
 OUTPUT_ERRORS = ("invalid_output", "refusal")
+TIMEOUT_STATUS = (408, 504)                     # HTTP 상태로 온 시간 초과 (요청 시간 초과, 게이트웨이·제공자 쪽 마감)
+
+
+def _status_error(status) -> LLMError:
+    """HTTP 상태로 온 제공자 오류 → LLMError (한도·인증은 부르는 쪽이 먼저 가른다)."""
+    return LLMError("timeout" if status in TIMEOUT_STATUS else "provider", f"{status}")
 
 
 @dataclass(frozen=True)
@@ -59,7 +68,7 @@ class AnalogyLLM:
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
             raise LLMError("auth", str(e))
         except anthropic.APIStatusError as e:
-            raise LLMError("provider", f"{e.status_code}")
+            raise _status_error(e.status_code)
         except anthropic.APIConnectionError as e:
             raise LLMError("provider", str(e))
         if r.stop_reason == "refusal":
@@ -82,7 +91,7 @@ class AnalogyLLM:
         except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
             raise LLMError("auth", str(e))
         except openai.APIStatusError as e:
-            raise LLMError("provider", f"{e.status_code}")
+            raise _status_error(e.status_code)
         except openai.APIConnectionError as e:
             raise LLMError("provider", str(e))
         if r.status != "completed":
@@ -91,9 +100,9 @@ class AnalogyLLM:
                           getattr(r, "model", None) or self.model)
 
     def _google(self, prompt: str) -> Completion:
-        import httpx
         from google.genai import errors, types
 
+        timeouts, transports = _http_errors()
         try:
             r = self.client.models.generate_content(
                 model=self.model, contents=prompt,
@@ -104,10 +113,12 @@ class AnalogyLLM:
                 raise LLMError("rate_limit", e.message or "")
             if e.code in (401, 403):
                 raise LLMError("auth", e.message or "")
-            raise LLMError("provider", f"{e.code}")
-        except httpx.TimeoutException as e:
+            if e.status == "DEADLINE_EXCEEDED":         # SDK 가 알린 제한 시간을 서버가 넘겼다 (보통 504)
+                raise LLMError("timeout", f"{e.code}")
+            raise _status_error(e.code)
+        except timeouts as e:
             raise LLMError("timeout", str(e))
-        except httpx.TransportError as e:
+        except transports as e:
             raise LLMError("provider", str(e))
         if not r.candidates:
             raise LLMError("invalid_output", "no candidates (blocked?)")
@@ -119,6 +130,20 @@ class AnalogyLLM:
         out = None if u is None else (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
         return Completion(r.text or "", getattr(u, "prompt_token_count", None) if u is not None else None, out,
                           getattr(r, "model_version", None) or self.model)
+
+
+def _http_errors() -> tuple[tuple, tuple]:
+    """google SDK 가 쓰는 HTTP 클라이언트의 (시간 초과 예외들, 전송 예외들). SDK 는 httpx2 가 있으면 그것을 쓰기도 한다."""
+    import httpx
+    timeouts, transports = [httpx.TimeoutException], [httpx.TransportError]
+    try:
+        import httpx2
+    except ImportError:
+        pass
+    else:
+        timeouts.append(httpx2.TimeoutException)
+        transports.append(httpx2.TransportError)
+    return tuple(timeouts), tuple(transports)
 
 
 def _count(response, holder: str, name: str) -> int | None:

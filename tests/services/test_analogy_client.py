@@ -1,12 +1,15 @@
-"""비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·토큰 사용량·오류 종류, 요청 안의 호출 세기와 동시 호출 자리(Meter), JSON 뽑기."""
+"""비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·토큰 사용량·오류 종류(시간 초과 포함), 요청 안의 호출 세기와 동시 호출 자리(Meter), JSON 뽑기."""
 
+import logging
 import threading
 import time
 from types import SimpleNamespace as NS
 
 import anthropic
 import httpx
+import openai
 import pytest
+from google.genai import errors as google_errors
 
 from app.services.analogy.client import AnalogyLLM, Completion, Meter
 from app.services.analogy.llm_json import extract_json, extract_object, has_lone_surrogate, render_prompt
@@ -84,6 +87,46 @@ def test_request_shapes_have_no_fallback_and_effort_only_for_anthropic():
     assert Recorder.last["input"] == "프롬프트" and Recorder.last["store"] is False and "reasoning" not in Recorder.last
     AnalogyLLM(LLMConfig("google", "m"), client=Recorder(("models", "generate_content"), google_reply("x"))).complete("프롬프트")
     assert Recorder.last["contents"] == "프롬프트" and Recorder.last["config"].automatic_function_calling.disable is True
+
+
+REQ = httpx.Request("POST", "https://x")
+
+
+def google_error(code, status, message="x"):
+    cls = google_errors.ClientError if code < 500 else google_errors.ServerError
+    return cls(code, {"error": {"code": code, "message": message, "status": status}})
+
+
+def test_provider_timeouts_are_timeouts_whatever_shape_they_come_in():
+    """계약의 시간 초과는 504 MODEL_TIMEOUT 이다. google SDK 는 제한 시간을 넘기면 서버의 504 DEADLINE_EXCEEDED 를 ServerError 로 올린다."""
+    import httpx2
+    cases = [("google", google_error(504, "DEADLINE_EXCEEDED", "Deadline expired before operation could complete.")),
+             ("google", google_error(504, "UNKNOWN")), ("google", google_error(408, "x")), ("google", google_error(499, "DEADLINE_EXCEEDED")),
+             ("google", httpx.ReadTimeout("t")), ("google", httpx2.ReadTimeout("t")), ("google", httpx.ConnectTimeout("t")),
+             ("openai", openai.APITimeoutError(request=REQ)),
+             ("openai", openai.APIStatusError("gateway", response=httpx.Response(504, request=REQ), body=None)),
+             ("anthropic", anthropic.APITimeoutError(request=REQ)),
+             ("anthropic", anthropic.APIStatusError("gateway", response=httpx.Response(504, request=REQ), body=None)),
+             ("anthropic", anthropic.APIStatusError("request timeout", response=httpx.Response(408, request=REQ), body=None))]
+    for provider, exc in cases:
+        with pytest.raises(LLMError) as e:
+            AnalogyLLM(LLMConfig(provider, "m"), client=Recorder(CASES[provider][0], exc)).complete("q")
+        assert e.value.kind == "timeout", (provider, exc)
+
+
+def test_other_google_and_openai_errors_keep_their_kinds():
+    import httpx2
+    cases = [("google", google_error(429, "RESOURCE_EXHAUSTED"), "rate_limit"), ("google", google_error(403, "PERMISSION_DENIED"), "auth"),
+             ("google", google_error(503, "UNAVAILABLE"), "provider"), ("google", google_error(500, "INTERNAL"), "provider"),
+             ("google", httpx.ConnectError("c"), "provider"), ("google", httpx2.ConnectError("c"), "provider"),
+             ("openai", openai.RateLimitError("한도", response=httpx.Response(429, request=REQ), body=None), "rate_limit"),
+             ("openai", openai.AuthenticationError("인증", response=httpx.Response(401, request=REQ), body=None), "auth"),
+             ("openai", openai.InternalServerError("서버", response=httpx.Response(500, request=REQ), body=None), "provider"),
+             ("openai", openai.APIConnectionError(request=REQ), "provider")]
+    for provider, exc, kind in cases:
+        with pytest.raises(LLMError) as e:
+            AnalogyLLM(LLMConfig(provider, "m"), client=Recorder(CASES[provider][0], exc)).complete("q")
+        assert e.value.kind == kind, (provider, exc)
 
 
 def test_provider_errors_are_mapped_to_one_error_type():

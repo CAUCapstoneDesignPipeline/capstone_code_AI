@@ -1018,6 +1018,53 @@ def test_verify_rejects_bad_requests(analogy_modules, edit, status, code):
     assert r.status_code == status and err(r) == code and not called
 
 
+# ======================================================================== 제공자의 시간 초과
+
+class RaisingClient:
+    """제공자 SDK client 자리에 넣는 가짜: 어느 호출이든 정해 둔 예외를 던진다 (messages.create · responses.create · models.generate_content)."""
+
+    def __init__(self, exc):
+        self.exc, self.calls = exc, 0
+
+    def __getattr__(self, name):
+        if name in ("messages", "responses", "models"):
+            return self
+        if name in ("create", "generate_content"):
+            return self._raise
+        raise AttributeError(name)
+
+    def _raise(self, **kw):
+        self.calls += 1
+        raise self.exc
+
+
+def provider_timeouts():
+    import anthropic
+    import httpx
+    import openai
+    from google.genai import errors
+    req = httpx.Request("POST", "https://x")
+    deadline = {"error": {"code": 504, "message": "Deadline expired before operation could complete.", "status": "DEADLINE_EXCEEDED"}}
+    return [("google", errors.ServerError(504, deadline)), ("google", httpx.ReadTimeout("t")),
+            ("openai", openai.APITimeoutError(request=req)), ("anthropic", anthropic.APITimeoutError(request=req))]
+
+
+@pytest.mark.parametrize("provider, exc", provider_timeouts(), ids=lambda v: v if isinstance(v, str) else type(v).__name__)
+@pytest.mark.parametrize("stage", [HYPOTHESES, RANK, MAP, VERIFY])
+def test_a_provider_timeout_is_504_model_timeout_on_every_llm_stage(stage, provider, exc):
+    """제공자가 제한 시간을 넘긴 것은 502 MODEL_PROVIDER_ERROR 가 아니라 계약의 504 MODEL_TIMEOUT 이다 (google SDK 는 이를 504 DEADLINE_EXCEEDED 로 올린다)."""
+    from app.services.analogy.client import AnalogyLLM
+    from app.services.llm import LLMConfig
+    client = RaisingClient(exc)
+    llm = AnalogyLLM(LLMConfig(provider, "slow-model"), client=client)
+    role = {HYPOTHESES: "hypotheses", RANK: "rank", MAP: "map", VERIFY: "verify"}[stage]
+    payload = {HYPOTHESES: hypotheses_req(2), RANK: rank_req(2), MAP: map_req(), VERIFY: verify_req()}[stage]
+    with TestClient(make(**{role: llm})) as c:
+        r = post(c, PATHS[stage], payload)
+    assert r.status_code == 504 and err(r) == "MODEL_TIMEOUT" and r.json()["error"]["retryable"] is True, r.text
+    assert client.calls == (2 if stage in (HYPOTHESES, RANK) else 1)                      # 다시 부르지 않는다
+
+
 # ======================================================================== 기타
 
 def test_a_request_is_429_when_no_slot_is_free_and_the_error_never_carries_the_note():
