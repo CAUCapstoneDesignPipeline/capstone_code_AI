@@ -1,0 +1,39 @@
+name: Release
+# GitHub Release 를 게시하면 그 태그의 커밋이 운영 AI 로 배포된다. develop 에 병합하는 것만으로는 배포되지 않는다.
+# 설정 변경(config)과 되돌리기(rollback)는 수동 실행으로 한다. 배포 자체는 capstone_deploy 저장소의 release.yml 이 한다.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: deploy 는 develop 의 현재 커밋을 배포, config 는 capstone_deploy 의 config/ai.json 을 반영, rollback 은 직전 release 로 되돌린다
+        type: choice
+        options: [deploy, config, rollback]
+        default: deploy
+        required: true
+
+run-name: ${{ github.event_name == 'release' && format('Release {0}', github.event.release.tag_name) || format('Release ({0})', inputs.operation) }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.event_name == 'release' || inputs.operation == 'deploy'
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: checks
+    if: always() && (needs.checks.result == 'success' || (needs.checks.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy'))
+    uses: CAUCapstoneDesignPipeline/capstone_deploy/.github/workflows/release.yml@main
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    with:
+      component: ai
+      operation: ${{ inputs.operation || 'deploy' }}

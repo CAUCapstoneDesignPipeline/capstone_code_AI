@@ -4,6 +4,20 @@
 
 GCP 운영 경로는 `deploy/gcp/host_driver.py`가 release별 Compose를 생성하고 host 설치·수동 workflow가 이를 실행한다. 이 경로에 CPU 1.5·메모리 10GiB·동시성 1을 적용했다. 아래 AWS 예시는 별도이며 실제 GCP 배포·모델 부하 인수는 아직 수행하지 않았다.
 
+## 운영 배포
+
+운영 AI 는 GitHub Release 를 게시하면 배포된다. 태그는 `v` 로 시작하고 `develop` 에 있는 커밋이어야 한다.
+`develop` 에 병합하는 것만으로는 배포되지 않는다. `.github/workflows/release.yml` 이 CI 를 돌린 뒤
+[capstone_deploy](https://github.com/CAUCapstoneDesignPipeline/capstone_deploy) 의 워크플로를 부르고, 그쪽이
+이미지 게시와 호스트 교체를 한다.
+
+- 되돌리기: Actions → Release → Run workflow → `rollback`
+- 설정 변경(provider key 버전, 모델, 동시 처리 수 등): capstone_deploy 의 `config/ai.json` 을 PR 로 고친 뒤 `config` 로 실행
+
+호스트 도구(`deploy/gcp/` 의 `manifest.py`, `release.py`, `host_driver.py`, `observe.py`)는 이 저장소에 남아 있고
+배포가 갱신하지 않는다. 아래 "GCP 이미지 발행 준비" 부터는 처음 구축할 때의 기록이다. 거기 나오는
+`gcp-publish-image.yml`, `gcp-deploy.yml`, `submit.py`, `publish_preflight.py` 와 저장소 안의 release manifest 는 지금 없다.
+
 ## 이미지
 
 ```bash
