@@ -454,12 +454,13 @@ def test_r1_config_resolves():
         assert not C.is_definition(pats, key, text), key
 
 
-def test_production_config_is_r1_with_second_window():
+def test_production_config_is_r1_with_the_term_rule_and_the_current_rank():
     from reminder_util import CONFIGS
     r1 = C.resolve_config(json.loads((CONFIGS / "r1.json").read_text(encoding="utf-8")))
     prod = C.resolve_config(json.loads((CONFIGS / "production.json").read_text(encoding="utf-8")))
-    assert prod["timing"]["window"] == 600 and r1["timing"]["window"] == 0
-    assert {**prod, "name": "", "description": "", "timing": {}} == {**r1, "name": "", "description": "", "timing": {}}
+    assert prod["timing"] == {"window": 0, "source": "term"} and r1["timing"] == {"window": 0, "source": "when"}
+    assert prod["rank"] == {"current": ["title_or_heading", "bold", "mentions"]} and r1["rank"] == {"current": []}
+    assert {**prod, "name": "", "description": "", "timing": {}, "rank": {}} == {**r1, "name": "", "description": "", "timing": {}, "rank": {}}
 
 
 def test_trace_gives_reasons_and_does_not_change_the_result():
@@ -480,3 +481,131 @@ def test_trace_gives_reasons_and_does_not_change_the_result():
     trace = []
     assert C.marks(new, [new, late], config(), trace=trace) == []
     assert {(e["reason"], e["sourceId"]) for e in trace if e["key"] == "스택"} == {("same_topic", "new"), ("later", "late")}
+
+
+# ---------------------------------------------------------------- 5개를 고르는 순서: 지금 노트에서의 비중 (rank.current)
+
+def rank_world():
+    """예전 노트는 다섯 key 를 제목에 모두 두고 언급이 하나씩이라 기본 순서는 key 오름차순이다.
+    지금 노트: 마마는 제목, 라라는 제목줄, 나나는 굵은 글씨(언급 2), 다다는 언급 3, 가가는 언급 1."""
+    keys = ["가가", "나나", "다다", "라라", "마마"]
+    old = note("old", "b", 1, " ".join(keys), "가가. 나나. 다다. 라라. 마마.", keys)
+    new = note("new", "a", 5, "마마 노트", "# 라라 제목줄\n가가 설명. 나나 **나나**. 다다 다다 다다. 마마 하나.\n", keys)
+    return old, new, C.Corpus([old, new])
+
+
+def order(corpus, new, *names, **over):
+    return [m["key"] for m in C.marks(new, corpus, config(rank={"current": list(names)}, max_marks=9, **over))]
+
+
+def test_rank_current_each_value_changes_the_order():
+    old, new, corpus = rank_world()
+    assert order(corpus, new) == ["가가", "나나", "다다", "라라", "마마"]
+    assert order(corpus, new, "title") == ["마마", "가가", "나나", "다다", "라라"]
+    assert order(corpus, new, "heading") == ["라라", "가가", "나나", "다다", "마마"]
+    assert order(corpus, new, "bold") == ["나나", "가가", "다다", "라라", "마마"]
+    assert order(corpus, new, "mentions") == ["다다", "나나", "가가", "라라", "마마"]
+    assert order(corpus, new, "title_or_heading") == ["라라", "마마", "가가", "나나", "다다"]
+    assert order(corpus, new, "title_or_heading", "bold", "mentions") == ["라라", "마마", "나나", "다다", "가가"]
+    assert order(corpus, new, "title_or_heading", "mentions") == ["라라", "마마", "다다", "나나", "가가"]
+    assert order(corpus, new, "mentions", "title") == ["다다", "나나", "마마", "가가", "라라"]          # 목록의 앞쪽 값이 먼저다
+
+
+def test_rank_current_goes_before_score_and_old_mentions():
+    old, new, corpus = rank_world()
+    heavy = note("old", "b", 1, old["title"], "가가. 나나. 다다. 다다. 다다. 라라. 마마.", ["가가", "나나", "다다", "라라", "마마"])   # 예전 노트의 언급 수는 기존 정렬 키다
+    c2 = C.Corpus([heavy, new])
+    assert order(c2, new) == ["다다", "가가", "나나", "라라", "마마"]
+    assert order(c2, new, "bold") == ["나나", "다다", "가가", "라라", "마마"]                                      # 비중이 앞서고, 같으면 기존 키
+    assert order(c2, new, "title") == ["마마", "다다", "가가", "나나", "라라"]
+
+
+def test_rank_current_features_and_trace():
+    old, new, corpus = rank_world()
+    got = {m["key"]: m["features"]["current"] for m in C.marks(new, corpus, config(rank={"current": ["mentions"]}, max_marks=9))}
+    assert got["나나"] == {"title": False, "heading": False, "bold": True, "mentions": 2}
+    assert got["라라"] == {"title": False, "heading": True, "bold": False, "mentions": 1}
+    assert got["마마"] == {"title": True, "heading": False, "bold": False, "mentions": 1}
+    assert got["다다"] == {"title": False, "heading": False, "bold": False, "mentions": 3}
+    trace = []
+    C.marks(new, corpus, config(rank={"current": ["mentions"]}, max_marks=2), trace=trace)
+    capped = [e for e in trace if e["reason"] == "capped"]
+    assert [e["key"] for e in capped] == ["가가", "라라", "마마"] and capped[0]["current"]["mentions"] == 1
+    trace = []
+    C.marks(new, corpus, config(max_marks=2), trace=trace)
+    assert [e for e in trace if e["reason"] == "capped"][0] == {"noteId": "new", "key": "다다", "reason": "capped"}      # 꺼져 있으면 사건 모양도 그대로
+
+
+def test_rank_current_empty_list_keeps_the_result_exactly():
+    old, new, corpus = rank_world()
+    for kw in ({}, {"rank": {"current": []}}):
+        got = C.marks(new, corpus, config(max_marks=3, **kw))
+        assert [m["key"] for m in got] == ["가가", "나나", "다다"]
+        assert all("current" not in m["features"] for m in got)
+    assert C.marks(new, corpus, config(max_marks=3)) == C.marks(new, corpus, config(max_marks=3, rank={"current": []}))
+    from experiments.reminder import parity                                        # 고정 입력에서도 빈 목록은 rank 항목이 없는 설정과 같다
+    notes, cfg = parity.load()
+    bare = {k: v for k, v in cfg.items() if k != "rank"}
+    off = {**cfg, "rank": {"current": []}}
+    for n in notes:
+        got = C.marks(n, notes, bare)
+        assert got == C.marks(n, notes, off) and all("current" not in m["features"] for m in got)
+        assert C.marks(n, notes, {**off, "timing": {**cfg["timing"], "source": "created"}}) == got      # timing.source 는 결과에 쓰이지 않는다
+    assert sum(len(C.marks(n, notes, bare)) for n in notes) > 0
+
+
+def test_rank_current_and_timing_source_validation():
+    for bad in (["제목"], ["mentions", "mentions"], "mentions", [["title"]]):
+        with pytest.raises(ValueError):
+            C.resolve_config({"rank": {"current": bad}})
+    with pytest.raises(ValueError):
+        C.resolve_config({"rank": {"cur": []}})
+    for name in C.RANK_CURRENT:
+        assert C.resolve_config({"rank": {"current": [name]}})["rank"]["current"] == [name]
+    assert C.resolve_config({})["timing"] == {"window": 0, "source": "when"}
+    for src in ("when", "term", "created"):
+        assert C.resolve_config({"timing": {"source": src}})["timing"]["source"] == src
+    with pytest.raises(ValueError):
+        C.resolve_config({"timing": {"source": "updated"}})
+    old, new, corpus = rank_world()
+    assert C.marks(new, corpus, config(timing={"source": "created"})) == C.marks(new, corpus, config())              # 기준 모듈은 이 값을 쓰지 않는다
+
+
+def test_candidates_are_the_uncapped_ordered_list():
+    old, new, corpus = rank_world()
+    cfg = config(rank={"current": ["mentions"]}, max_marks=2)
+    cands = C.candidates(new, corpus, cfg)
+    assert [m["key"] for m in cands] == ["다다", "나나", "가가", "라라", "마마"]
+    assert C.marks(new, corpus, cfg) == cands[:2]
+    assert C.candidates(old, corpus, cfg) == []
+
+
+def test_compute_records_candidate_counts_before_the_cap():
+    old, new, corpus = rank_world()
+    one = note("one", "a", 6, "글", "가가를 쓴다.", ["가가"])
+    corpus = C.Corpus([old, new, one])
+    res = C.compute([new, one], corpus, C.resolve_config(config(max_marks=2)))
+    assert res["candidates"] == {"new": 5, "one": 1}
+    assert len(res["marks"]["new"]) == 2 and len(res["marks"]["one"]) == 1
+    assert res["stats"]["candidates"] == 6 and res["stats"]["notes_over_cap"] == 1 and res["stats"]["marks"] == 3
+    assert {"notes", "positive_denominator", "notes_with_marks", "quantity", "marks"} <= set(res["stats"])        # 기존 키는 그대로
+    assert C.compute([old], corpus, C.resolve_config(config()))["candidates"] == {}
+
+
+def test_heading_texts():
+    body = "# 큰 제목\n본문 첫 줄이다.\n  ## **작은** 제목  \n| # 표 줄 | x |\n- # 목록 안\n#해시만\n"
+    assert C.heading_texts(body) == ["큰 제목", "**작은** 제목", "목록 안"]
+    assert C.heading_texts("제목 없음\n") == []
+
+
+def test_rank_configs_are_r1_with_only_the_rank_changed():
+    from reminder_util import CONFIGS
+    r1 = json.loads((CONFIGS / "r1.json").read_text(encoding="utf-8"))
+    want = {"o-mentions": ["mentions"], "o-heading": ["title_or_heading"], "o-combined": ["title_or_heading", "bold", "mentions"],
+            "o-heading-mentions": ["title_or_heading", "mentions"]}
+    for name, current in want.items():
+        raw = json.loads((CONFIGS / f"{name}.json").read_text(encoding="utf-8"))
+        assert raw["name"] == name and "\n" not in raw["description"] and raw["description"]
+        assert raw["rank"] == {"current": current}
+        assert {k: v for k, v in raw.items() if k not in ("name", "description", "rank")} == {k: v for k, v in r1.items() if k not in ("name", "description")}
+        assert C.resolve_config(raw)["rank"]["current"] == current

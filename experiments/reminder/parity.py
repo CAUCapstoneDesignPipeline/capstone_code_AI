@@ -1,16 +1,20 @@
 """BE 가 같은 기준을 구현했는지 대조하는 고정 입력. 입력과 기대 출력은 tests/experiments/fixtures/reminder/parity/ 에 있다.
 
   config.json    configs/production.json 과 값이 같다 (테스트가 확인한다). 문턱을 고정 입력에 맞춰 낮추지 않는다.
-  notes.json     지어낸 노트. "서버가 보는 모양"의 기록이고 id·topic 은 UUID 꼴 문자열, when 은 초 단위 작성 시각이다.
-                 개념 목록은 지어낸 본문에 실제 추출기(extract-det-3)를 돌려 굳힌 뒤 경우를 만들려고 손으로 다듬었다.
+  topics.json    [{"id": 주제 UUID, "name", "termYear": 정수|null, "term": "first"|"summer"|"second"|"winter"|null}]
+                 최상위 주제의 수강 학기다. 학기 순번 = termYear * 4 + (first 0, summer 1, second 2, winter 3). 학기를 적지 않은 주제는 둘 다 null 이다.
+  notes.json     지어낸 노트. "서버가 보는 모양"의 기록이고 id·topic 은 UUID 꼴 문자열이다. when 은 그 노트의 최상위 주제의 학기 순번이고
+                 학기를 적지 않은 주제의 노트와 미분류 노트(topic null)는 null 이다. 작성 시각이 아니다. 개념 목록은 지어낸 본문에 실제 추출기(extract-det-3)를
+                 돌려 굳힌 뒤 경우를 만들려고 손으로 다듬었다.
   expected.json  {"cases": [{"noteId", "dismissed": [key ...], "marks": [...]}]}
                  모든 노트에 dismissed 가 빈 경우가 하나씩 있고, 그 뒤에 그만 보기가 걸린 경우가 있다.
                  mark 는 BE 가 대조할 값만 둔다: key, label, timing, current{start, end, surface}, source{noteId, sentence{start, end, text}}.
                  marks 의 순서도 대조 대상이다.
 
 BE 는 notes.json 과 config.json 을 읽어 경우마다 같은 표시를 같은 순서로 내야 한다. 위치는 UTF-16 코드 단위다.
+topics.json 은 BE 가 notes.json 의 when 을 채우는 규칙(주제의 학기 순번)을 대조하는 입력이다. 표시를 고르는 기준은 notes.json 의 when 만 본다.
 
-  python -m experiments.reminder.parity            현재 코드의 결과가 expected.json 과 같은지 본다 (다르면 종료 코드 1)
+  python -m experiments.reminder.parity            현재 코드의 결과가 expected.json 과 같은지, when 이 topics.json 의 학기 순번과 맞는지 본다 (다르면 종료 코드 1)
   python -m experiments.reminder.parity --write    expected.json 을 현재 코드의 결과로 다시 쓴다
   python -m experiments.reminder.parity --write --add <노트 id> <그만 볼 key> [<key> ...]    그만 보기 경우를 하나 더한다
 
@@ -25,6 +29,35 @@ from pathlib import Path
 from experiments.reminder import criteria as C
 
 DIR = Path(__file__).resolve().parents[2] / "tests" / "experiments" / "fixtures" / "reminder" / "parity"
+TERM_ORDER = {"first": 0, "summer": 1, "second": 2, "winter": 3}
+
+
+def term_ordinal(year, term):
+    """수강 학기의 순번: year * 4 + (first 0, summer 1, second 2, winter 3). 학기를 적지 않았으면(둘 중 하나라도 null) None."""
+    if year is None or term is None:
+        return None
+    return year * 4 + TERM_ORDER[term]
+
+
+def load_topics(directory: Path = DIR) -> list[dict]:
+    return json.loads((directory / "topics.json").read_text(encoding="utf-8"))
+
+
+def when_problems(notes: list[dict], topics: list[dict]) -> list[str]:
+    """notes 의 when 이 주제의 학기 순번과 다른 노트를 알린다. 미분류 노트(topic null)의 when 은 null 이다."""
+    by_id = {t["id"]: t for t in topics}
+    out = []
+    for n in notes:
+        if n["topic"] is None:
+            want = None
+        elif n["topic"] not in by_id:
+            out.append(f"{n['id']}: topics.json 에 없는 주제 {n['topic']}")
+            continue
+        else:
+            want = term_ordinal(by_id[n["topic"]]["termYear"], by_id[n["topic"]]["term"])
+        if n["when"] != want:
+            out.append(f"{n['id']}: when {n['when']} != {want}")
+    return out
 
 
 def load(directory: Path = DIR) -> tuple[list[dict], dict]:
@@ -108,6 +141,10 @@ def main(argv=None) -> int:
         print(f"expected.json 을 썼다: 경우 {len(got['cases'])}개, 표시 {sum(len(c['marks']) for c in got['cases'])}개")
         return 0
     want = json.loads(path.read_text(encoding="utf-8"))
+    problems = when_problems(load(args.dir)[0], load_topics(args.dir))
+    if problems:
+        print(f"다르다: when 이 주제의 학기 순번과 다른 노트 {len(problems)}개")
+        return 1
     key = lambda c: (c["noteId"], tuple(c["dismissed"]))
     want_cases, got_cases = {key(c): c for c in want["cases"]}, {key(c): c for c in got["cases"]}
     bad = [k for k in sorted(set(want_cases) | set(got_cases)) if want_cases.get(k) != got_cases.get(k)]

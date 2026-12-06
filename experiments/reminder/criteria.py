@@ -32,10 +32,18 @@ note 의 모양: {"id", "topic": 문자열|None, "when": 정수|None, "title", "
     score < score.min 이면 뺀다. 점수는 소수 여섯째 자리에서 반올림한다.
  7. key 마다 가장 좋은 O 하나: score 내림차순, 언급 수 내림차순, when 오름차순(없음은 뒤), id 오름차순.
  8. dismissed 의 key 를 빼고 score 내림차순, 예전 노트 언급 수 내림차순, key 오름차순으로 정렬해 max_marks 개.
+    rank.current 가 비어 있지 않으면 이 정렬 키 앞에 목록의 순서대로 지금 노트에서의 비중을 둔다 (모두 내림차순, 0/1 또는 언급 수):
+    title = key 가 지금 노트 제목에 있다(token 방식), heading = 지금 노트에서 key 의 언급 가운데 제목줄(#) 안에 있는 것이 있다,
+    bold = 그 언급 가운데 굵은 글씨 안에 있는 것이 있다, mentions = 지금 노트에서 key 의 언급 수, title_or_heading = title 또는 heading.
+    이때 표시의 features 에 current{title, heading, bold, mentions} 가 더해진다. 비어 있으면 위의 정렬과 출력이 그대로다.
+    candidates() 는 상한으로 자르기 전의 정렬된 목록이고 marks() 는 그 앞 max_marks 개다.
 
 선택 인자 trace: 리스트를 주면 키워드가 빠진 이유를 사건으로 덧붙인다 ({"noteId", "key", "reason", ...}). 결과는 바뀌지 않는다. 이유:
   dismissed, shape(detail), common_df, common_topics, same_topic·later·topic_overlap·key_context·not_explained·no_sentence·min_score(sourceId),
-  outranked(sourceId, by), skipped_sentence(sourceId, kind, definition), capped. 고정 입력(parity)이 가려야 할 경우를 세는 데 쓴다.
+  outranked(sourceId, by), skipped_sentence(sourceId, kind, definition), capped(rank.current 가 켜져 있으면 current 도). 고정 입력(parity)이 가려야 할 경우를 세는 데 쓴다.
+
+timing.source 는 서버가 when 을 무엇으로 채우는지 적어 두는 값이다: "when"(기본, 노트의 when), "term"(최상위 주제의 수강 학기 순번), "created"(노트 작성 시각, 초).
+이 모듈은 값을 쓰지 않고 늘 노트의 when 을 견준다. 허용 값만 검사한다.
 
   python -m experiments.reminder.criteria --out OUT --config configs/r0.json --split tune [--run r0]
 """
@@ -56,7 +64,7 @@ DEFAULTS = {
     "name": "",
     "description": "",
     "max_marks": 5,
-    "timing": {"window": 0},
+    "timing": {"window": 0, "source": "when"},
     "common": {"min_hub": 5, "hub_ratio": 0.15, "max_topics": None},
     "shape": {"min_chars": 2, "single_token_min_chars": 0, "ascii_min_chars": 0, "hangul_single_min_chars": 0, "deny": []},
     "explained": {"title": "token", "heading_max_level": 0, "mention_top_k": 0, "min_mentions": 0, "definition": False},
@@ -64,8 +72,11 @@ DEFAULTS = {
                  "definition_patterns": [r"{K}\s*(은|는|이란|란)\s", r"{K}\s*[:：]"]},
     "score": {"min": 0, "cap": 5, "weights": {"title": 0.0, "heading": 0.0, "definition": 0.0, "mentions": 0.0, "bold": 0.0}},
     "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0},
+    "rank": {"current": []},
 }
 TITLE_MODES = ("off", "equals", "token", "substring")
+RANK_CURRENT = ("title", "heading", "bold", "mentions", "title_or_heading")
+TIMING_SOURCES = ("when", "term", "created")
 SENTENCE_MODES = ("first", "definition_first", "definition_only")
 TIMINGS = ("earlier", "unknown")
 
@@ -88,6 +99,11 @@ def resolve_config(config: dict) -> dict:
         raise ValueError("score.cap 은 양수다")
     if cfg["sense"]["max_df"] < 1:
         raise ValueError("sense.max_df 는 1 이상이다")
+    if cfg["timing"]["source"] not in TIMING_SOURCES:
+        raise ValueError(f"timing.source 는 {TIMING_SOURCES} 중 하나다")
+    cur = cfg["rank"]["current"]
+    if not isinstance(cur, list) or any(v not in RANK_CURRENT for v in cur) or len(set(cur)) != len(cur):
+        raise ValueError(f"rank.current 는 {RANK_CURRENT} 에서 겹치지 않게 고른 목록이다")
     return cfg
 
 
@@ -163,6 +179,18 @@ def split_sentences(body: str) -> list[tuple[int, int, int]]:
             if s < end:
                 out.append((pos + s, pos + end, level))
         pos += len(raw) + 1
+    return out
+
+
+def heading_texts(body: str) -> list[str]:
+    """본문의 제목줄(`#`) 글을 앞에서부터. 앞의 마크다운 표시와 양끝 공백을 뗀다. 표 줄은 제목줄이 아니다."""
+    out = []
+    for raw in body.split("\n"):
+        if raw.lstrip().startswith("|"):
+            continue
+        i, end, level = _strip_markers(raw)
+        if level > 0 and i < end:
+            out.append(raw[i:end])
     return out
 
 
@@ -485,6 +513,22 @@ def score_of(cfg: dict, key: str, idx: NoteIndex, concept: dict, definition: boo
     return round(total, 6)
 
 
+def current_view(idx: NoteIndex, concept: dict) -> dict:
+    """지금 노트에서의 비중: 제목에 있음(token), 언급 가운데 제목줄 안에 있는 것이 있음, 굵은 글씨 안에 있는 것이 있음, 언급 수."""
+    occ = idx.occurrences(concept)
+    return {"title": title_hit("token", concept["key"], idx.title),
+            "heading": any(o["sentence"] is not None and idx.sentences[o["sentence"]][2] > 0 for o in occ),
+            "bold": any(o["bold"] for o in occ),
+            "mentions": len(concept["mentions"])}
+
+
+def rank_prefix(names: list[str], cur: dict) -> tuple:
+    """rank.current 의 이름마다 값을 부호만 바꿔(내림차순) 늘어놓은 정렬 키 앞부분."""
+    vals = {"title": int(cur["title"]), "heading": int(cur["heading"]), "bold": int(cur["bold"]), "mentions": cur["mentions"],
+            "title_or_heading": int(cur["title"] or cur["heading"])}
+    return tuple(-vals[n] for n in names)
+
+
 def sentence_view(idx: NoteIndex, si: int) -> dict:
     s, e, _ = idx.sentences[si]
     return {"start": idx.u16.to16(s), "end": idx.u16.to16(e), "text": idx.body[s:e]}
@@ -494,6 +538,20 @@ def marks(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) ->
     """note(지금 노트)에 붙일 표시. notes 는 전체 노트 목록 또는 Corpus. config 는 resolve_config 를 거치지 않은 것도 된다.
     trace 가 리스트이면 키워드·예전 노트가 빠진 이유를 사건으로 덧붙인다 (모듈 설명 참고). 결과는 trace 에 따라 달라지지 않는다."""
     cfg = resolve_config(config)
+    found = _ranked(note, notes, cfg, dismissed, trace)
+    if trace is not None:
+        for m in found[cfg["max_marks"]:]:
+            extra = {"current": m["features"]["current"]} if cfg["rank"]["current"] else {}
+            trace.append({"noteId": note["id"], "key": m["key"], "reason": "capped", **extra})
+    return found[: cfg["max_marks"]]
+
+
+def candidates(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) -> list[dict]:
+    """상한(max_marks)으로 자르기 전의 표시 후보를 정렬한 목록. marks() 는 이 목록의 앞 max_marks 개다."""
+    return _ranked(note, notes, resolve_config(config), dismissed, trace)
+
+
+def _ranked(note: dict, notes, cfg: dict, dismissed, trace) -> list[dict]:
     corpus = notes if isinstance(notes, Corpus) else Corpus(notes)
     deny = frozenset(norm(d) for d in cfg["shape"]["deny"])
     window = cfg["timing"]["window"]
@@ -508,6 +566,7 @@ def marks(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) ->
     sense_on = sense["min_shared"] > 0 or sense["min_topic_overlap"] > 0 or sense["min_key_context"] > 0
     n_keys = frozenset(c["key"] for c in note["concepts"] if corpus.df[c["key"]] <= sense["max_df"]) if sense_on else frozenset()
     found = []
+    rank_names = cfg["rank"]["current"]
     for c in note["concepts"]:
         key = c["key"]
         if key in dismissed:
@@ -589,18 +648,20 @@ def marks(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) ->
             features["shared"] = shared
             features["topic_overlap"] = None if overlap is None else round(overlap, 6)
             features["key_context"] = round(kctx, 6)
-        found.append({
+        prefix = ()
+        if rank_names:
+            features["current"] = current_view(n_idx, c)
+            prefix = rank_prefix(rank_names, features["current"])
+        found.append((prefix, {
             "key": key, "label": c["label"],
             "current": {"start": m0["start"], "end": m0["end"], "surface": m0["surface"], "sentence": cur_sentence},
             "source": {"noteId": o["id"], "topic": o["topic"], "topicName": o.get("topicName"), "title": o["title"], "timing": tm,
                        "sentence": sentence_view(o_idx, si), "mentions": n_men},
             "score": score,
             "features": features,
-        })
-    found.sort(key=lambda m: (-m["score"], -m["source"]["mentions"], m["key"]))
-    for m in found[cfg["max_marks"]:]:
-        log(m["key"], "capped")
-    return found[: cfg["max_marks"]]
+        }))
+    found.sort(key=lambda t: (t[0], -t[1]["score"], -t[1]["source"]["mentions"], t[1]["key"]))
+    return [m for _, m in found]
 
 
 _ORDER_PARTS = ("score", "mentions", "undated", "when", "id")
@@ -621,17 +682,20 @@ def has_basis(note: dict, corpus: Corpus, window: int) -> bool:
 
 def compute(target: list[dict], corpus: Corpus, cfg: dict) -> dict:
     window = cfg["timing"]["window"]
-    result = {}
+    result, cand = {}, {}
     denom = 0
     for n in target:
         denom += has_basis(n, corpus, window)
-        ms = marks(n, corpus, cfg)
-        if ms:
-            result[n["id"]] = ms
+        ranked = candidates(n, corpus, cfg)
+        if ranked:
+            cand[n["id"]] = len(ranked)
+        if ranked[: cfg["max_marks"]]:
+            result[n["id"]] = ranked[: cfg["max_marks"]]
     total = sum(len(v) for v in result.values())
     stats = {"notes": len(target), "positive_denominator": denom, "notes_with_marks": len(result),
-             "quantity": (len(result) / denom) if denom else None, "marks": total}
-    return {"stats": stats, "marks": result}
+             "quantity": (len(result) / denom) if denom else None, "marks": total,
+             "candidates": sum(cand.values()), "notes_over_cap": sum(1 for c in cand.values() if c > cfg["max_marks"])}
+    return {"stats": stats, "marks": result, "candidates": cand}
 
 
 def main(argv=None):
@@ -659,6 +723,7 @@ def main(argv=None):
     q = "-" if s["quantity"] is None else f"{s['quantity']:.1%}"
     print(f"회차 {run} / {args.split}: 대상 노트 {s['notes']}개, 양의 분모 {s['positive_denominator']}, "
           f"표시가 나온 노트 {s['notes_with_marks']}개 (양 {q}), 표시 총수 {s['marks']}")
+    print(f"후보 총수 {s['candidates']}, 후보가 {cfg['max_marks']}개를 넘는 노트 {s['notes_over_cap']}개")
     print(f"저장: {path}")
 
 
