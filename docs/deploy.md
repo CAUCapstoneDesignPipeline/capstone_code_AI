@@ -45,9 +45,20 @@ docker build -t capstone-ai --build-arg SOURCE_REVISION=$(git rev-parse HEAD) .
 | `AI_CHAT_LLM=1` | 아니오 | 챗봇 `POST /internal/v1/chat` ([chat-api.md](chat-api.md)). **기본 꺼짐** — provider key 가 있어도 저절로 켜지지 않는다. 모델은 `AI_CHAT_LLM_PROVIDER`·`_MODEL`·`_EFFORT` (기본 `claude-sonnet-5-5`, `low`). 스트림 하나가 처리 자리(`AI_MAX_INFLIGHT`) 하나를 끝날 때까지 쓴다 |
 | `AI_EXTERNAL_LLM=1` | 아니오 | 외부 지식 `POST /internal/v1/external-knowledge` ([external-knowledge.md](external-knowledge.md), 웹 검색 한 번). **기본 꺼짐** — 사용자 데이터가 검색 제공자로 나가므로 보존 계약 승인 뒤 명시적으로 켠다. 모델은 `AI_EXTERNAL_LLM_PROVIDER`(anthropic 만)·`_MODEL`·`_EFFORT` (기본 effort `medium`), 출처 판정은 `AI_VERIFY_LLM_*` |
 | `AI_CONCEPTS_LLM=1` | 아니오 | `extract-llm-1` (LLM 이 노트를 읽고 개념을 뽑는다, [concept-student.md](eval/concept-student.md)). **기본 꺼짐** — 노트 원문이 provider 로 나가고 호출마다 몇 초·비용이 든다. 모델은 `AI_CONCEPTS_LLM_PROVIDER`·`_MODEL`·`_EFFORT` (정하지 않으면 anthropic `claude-sonnet-5-5`, effort `medium`: 정확도를 잰 값. Opus 와 정확도가 같거나 높고 더 빠르다). 빠른 `extract-student-1` 은 이 설정과 무관하게 항상 켜진다 (모델 파일은 이미지에 들어 있다) |
+| `AI_CONVERSION_LLM=1` | 아니오 | 쪽 이미지 변환 `POST /internal/v1/conversions/pages` ([평가](eval/handwriting-conversion.md)). **기본 꺼짐** — 쪽 이미지가 모델 제공자로 나가고 호출마다 비용이 든다. 꺼져 있으면 인증 뒤 503이고 기존 경로와 readiness는 그대로다. 모델은 `AI_CONVERSION_HANDWRITING_LLM_PROVIDER`·`_MODEL` (둘 다 있어야 한다. 다른 역할의 설정이나 코드의 기본 모델로 물러나지 않는다)·`_EFFORT` (기본 `medium`). 운영에서 켜는 조건은 아래 "쪽 이미지 변환을 운영에서 켜려면"에 있다. 설정이나 제공자 키가 없으면 켜져 있어도 이 경로만 503이다. 요청 본문 상한은 이 경로만 6 MiB이고 호출 하나가 처리 자리(`AI_MAX_INFLIGHT`) 하나를 끝날 때까지 쓴다 (쪽 하나에 중앙값 27초) |
 | `AI_DECISIONS_JUDGE` (`0`/`1`, 없으면 `OPENAI_API_KEY` 가 있을 때 켜짐) | 아니오 | `extract-student-decisions-1` (학생 후보를 OpenAI Decisions API 가 판정, [concept-student.md](eval/concept-student.md)) 과 `extract-student-pairs-1` · `extract-student-decisions-pairs-1` (관계를 후보 쌍마다 Decisions 로 판정해 학습한 분류기로 고름, [relations.md](eval/relations.md)). **키가 있으면 기본 켜짐**(켜는 것은 profile 을 쓸 수 있게 할 뿐이고 노트 원문은 그 profile 이나 기본 파이프라인 `extract-default` 가 그것일 때 OpenAI 로 나간다; 끄려면 `0`) — 미리보기 API 라 모델은 `AI_DECISIONS_MODEL`(기본 `gpt-6-luna`)만 받으며, 노트 하나에 요청 두 개(관계 profile 은 하나 더, 입력 약 6만 토큰)가 분당 토큰 한도를 쓴다. 키는 `OPENAI_API_KEY`. **release manifest 계약은 아직 이 기능을 모른다**: manifest 의 provider 는 하나(키 하나)라서 OpenAI 가 아닌 release 에서는 이 기능을 켤 방법이 없다. 배포에서 쓰려면 manifest 에 OpenAI 키·플래그를 더하는 계약 변경이 먼저다 (지금은 로컬·개발 서버용). `AI_PIPELINE=<profile id>` 는 `extract-default` 가 가리킬 profile 을 못박는다 (바꾸는 API: [be-integration.md](be-integration.md)) |
 | `AI_EMBEDDING_PROFILES` | 아니오 | 켤 임베딩 profile. 별칭 병합 후보 찾기는 `embeddings-bge-m3-1` (약 2 GB 메모리, [선택 근거](eval/alias-embeddings.md)). embeddings extra 로 빌드한 이미지만 |
 | `AI_MAX_INFLIGHT`, `AI_LLM_TIMEOUT_SECONDS` | 아니오 | 동시성, LLM 한 번 호출 제한(기본 90초) |
+
+## 쪽 이미지 변환을 운영에서 켜려면
+
+지금 release manifest와 호스트 도구로는 켜지 못한다. 아래가 모두 갖춰져야 한다. 스위치를 켜지 않은 릴리즈는 지금과 같게 동작한다 (`AI_CONVERSION_LLM` 기본 0).
+
+- **모델**: 측정(`eval/handwriting-conversion.md`)에서 기준을 넘은 조합은 google `gemini-4-neon`, 추론량 medium, 지시문 `handwriting-2`뿐이다. anthropic·openai 조합은 기준에 못 미쳤다. 운영 manifest의 `provider`는 하나(지금 anthropic)이고 키도 하나라, 역할마다 제공자와 키를 따로 정하는 manifest 변경이 먼저 필요하다. 그대로 켜면 측정에서 못 미친 조합으로 돈다.
+- **manifest와 호스트 도구**: 선택 flag(`conversion`)와 역할 모델(`AI_CONVERSION_HANDWRITING_LLM_PROVIDER`·`_MODEL`·`_EFFORT`로 넘어갈 값)을 manifest 검증과 `host_driver`가 받아야 한다. 호스트 도구는 배포가 갱신하지 않으므로 고친 도구를 호스트에 다시 설치하고 manifest의 `bootstrapRevision`을 새 commit으로 맞춘다.
+- **호스트 nginx**: 이 경로(`/internal/v1/conversions/pages`)만 요청 본문 6 MiB(6291456바이트)를 받아야 한다. 지금 호스트 설정은 모든 경로가 `client_max_body_size 2m`이라 4 MiB 이미지를 보내면 AI에 닿기 전에 413이다. 다른 경로의 2 MiB는 그대로 둔다.
+- **동시 처리**: 요청 하나가 처리 자리(`runtime.maxInflight`) 하나를 끝날 때까지 쓴다 (쪽 하나에 중앙값 27초, 최대 61초). 분석이 쓰는 수에 BE가 동시에 보낼 쪽 호출 수를 더한 값 이상으로 올린다.
+- **그 밖**: 제공자 시간 제한(`AI_LLM_TIMEOUT_SECONDS`, manifest 상한 90초)이 요청 전체 제한 115초보다 짧아, 90초를 넘는 쪽은 504가 된다.
 
 `AI_DEV_UI` 는 이미지에서 `0` 이고 playground 코드도 없다. 켜면 시작하지 못한다 (의도된 동작).
 
@@ -176,7 +187,7 @@ manifest v1은 `deploy/gcp/manifest.py`로 검증한다. 필수 필드:
 | `profiles` | 준비되어야 할 전체 profile; dev profile 금지 |
 | `idf` | AI artifact bucket/object, 양의 숫자 generation, SHA256, 일치 source SHA |
 | `provider` | `name`, relation/facts/explain/verify/sound별 명시 `models`·`efforts`, timeout≤90초 |
-| `flags` | relation/explain/verify 명시 boolean. 켜진 profile은 readiness와 대조. 선택으로 `chat` boolean — `true` 이면 챗봇을 켠다 (`provider.models.chat`·`efforts.chat` 이 함께 고정되어 있어야 한다). 없으면 host driver 가 `AI_CHAT_LLM=0` 을 명시해 챗봇이 꺼진다 (옛 manifest 도 그대로 유효). 같은 방식의 선택으로 `external`(외부 지식)·`concepts`(`extract-llm-1`): `flags.<이름>` · `provider.models.<이름>` · `provider.efforts.<이름>` (둘 다 기본 꺼짐) |
+| `flags` | relation/explain/verify 명시 boolean. 켜진 profile은 readiness와 대조. 선택으로 `chat` boolean — `true` 이면 챗봇을 켠다 (`provider.models.chat`·`efforts.chat` 이 함께 고정되어 있어야 한다). 없으면 host driver 가 `AI_CHAT_LLM=0` 을 명시해 챗봇이 꺼진다 (옛 manifest 도 그대로 유효). 같은 방식의 선택으로 `external`(외부 지식)·`concepts`(`extract-llm-1`): `flags.<이름>` · `provider.models.<이름>` · `provider.efforts.<이름>` (둘 다 기본 꺼짐). |
 | `secrets` | serviceToken/providerKey/tlsBundle 전체 resource와 숫자 version |
 | `tls` | zonal 내부 DNS SAN, public CA PEM SHA256 |
 | `cache` | `responses: disabled`, `modelScope: pinned-revision` |

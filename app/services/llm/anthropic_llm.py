@@ -4,10 +4,11 @@ system prompt 는 역할마다 고정이라(설명 생성·관계·검증) 요�
 5분 안에 이어지면 system 은 캐시에서 읽는다 (Opus 5.5 최소 512 토큰보다 짧은 prompt 는 조용히 캐시되지 않을 뿐이다).
 """
 
+import base64
 import json
 from dataclasses import dataclass, field
 
-from . import LLMConfig, LLMError, LLMResult, parse_object
+from . import LLMConfig, LLMError, LLMResult, parse_object, status_error, token_usage
 from .partial_json import JsonStream
 
 WEB_SEARCH_TOOL = "web_search_20260209"      # Opus 5.5 · Sonnet 5.5 · Sonnet 5 에서 쓰는 동적 필터링판 (코드 실행으로 결과를 거른다)
@@ -63,6 +64,43 @@ class AnthropicLLM:
             raise LLMError("invalid_output", f"stop_reason={response.stop_reason}")
         text = next((b.text for b in response.content if b.type == "text"), None)
         return LLMResult(parse_object(text), self.provider, getattr(response, "model", None) or self.model)
+
+    def complete_json_image(self, instruction: str, image: bytes, media_type: str, schema: dict, name: str) -> LLMResult:
+        """이미지 한 장과 지시문을 한 사용자 메시지로 보내고(이미지가 앞) 구조화 출력을 받는다. system 은 없다.
+        추론량은 설정(config.effort)의 값을 그대로 넘기고(없으면 넘기지 않는다), 토큰 수는 usage 로 돌려준다. 오류·거절 처리는 complete_json 과 같다."""
+        import anthropic
+
+        output = {"format": {"type": "json_schema", "schema": schema}}
+        if self.config.effort:
+            output["effort"] = self.config.effort
+        try:
+            response = self.client.messages.create(
+                model=self.config.model,
+                max_tokens=self.config.max_output_tokens,
+                messages=[{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": base64.b64encode(image).decode()}},
+                    {"type": "text", "text": instruction}]}],
+                output_config=output,
+            )
+        except anthropic.APITimeoutError as e:          # APIConnectionError 의 하위 클래스라 먼저 잡는다
+            raise LLMError("timeout", str(e))
+        except anthropic.RateLimitError as e:
+            raise LLMError("rate_limit", str(e))
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+            raise LLMError("auth", str(e))
+        except anthropic.APIStatusError as e:
+            raise status_error(e.status_code)
+        except anthropic.APIConnectionError as e:
+            raise LLMError("provider", str(e))
+
+        if response.stop_reason == "refusal":
+            raise LLMError("refusal", f"category={getattr(getattr(response, 'stop_details', None), 'category', None)}")
+        if response.stop_reason != "end_turn":          # max_tokens 등
+            raise LLMError("invalid_output", f"stop_reason={response.stop_reason}")
+        text = "".join(b.text for b in response.content if getattr(b, "type", "") == "text")
+        usage = getattr(response, "usage", None)
+        return LLMResult(parse_object(text), self.provider, getattr(response, "model", None) or self.model,
+                         token_usage(getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None)))
 
     def complete_web(self, system: str, user: str, schema: dict, name: str, max_searches: int = 3,
                      tool: str = WEB_SEARCH_TOOL, on_event=None, submit: str | None = None) -> WebResult:

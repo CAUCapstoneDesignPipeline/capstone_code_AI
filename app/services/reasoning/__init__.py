@@ -27,7 +27,7 @@ def code_revision(*files: str) -> str:
 class ReasoningProfile:
     """불변 추론 profile. 검증 profile 은 생성 profile 과 model 또는 prompt 가 달라야 한다 (계약 §5)."""
     id: str
-    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify
+    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting
     model: str
     prompt: str
     files: tuple[str, ...]
@@ -105,4 +105,8 @@ REASONING_PROFILES = {p.id: p for p in (
     # 검사: 대응을 쓴 것과 다른 모델의 판정. 같은 모델이면 요청을 받지 않는다 (422). 문단을 지시문에 넣는 모양과 JSON 읽기는 대응 작성의 것을 쓴다
     ReasoningProfile("analogy-verify-llm-1", "analogy-verify", "llm", "analogy-verify-llm-1",
                      ("analogy/verify.py", *_ANALOGY_MAP), ("analogy_verify",)),
+    # 쪽 이미지 변환 (docs #73, 기본 꺼짐: AI_CONVERSION_LLM=1 이고 모델·키가 있을 때만 준비된다). BE 의 분석 필수 profile 이 아니다
+    # handwriting 길: 멀티모달 LLM 을 한 번 불러 쪽의 Markdown 과 읽지 못한 곳을 받는다. prompt 는 지시문의 판(promptVersion)이다
+    ReasoningProfile("conversion-handwriting-llm-1", "conversion-handwriting", "llm", "handwriting-2",
+                     ("conversion/handwriting.py", "conversion/prompts.py"), ("conversion_handwriting",)),
 )}

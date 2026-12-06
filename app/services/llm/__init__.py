@@ -1,6 +1,7 @@
 """LLM 제공자 공용 계층. 모든 LLM 호출은 여기를 거친다.
 
   complete_json(system, user, schema, name) → JSON 객체 하나 (구조화 출력으로 스키마를 강제)
+  complete_json_image(instruction, image, media_type, schema, name) → 이미지 한 장과 지시문을 함께 보내고 JSON 객체 하나, 토큰 수(usage)도 돌려준다
 
 제공자 (각 회사의 공식 SDK 를 그대로 쓴다)
   anthropic   ANTHROPIC_API_KEY            기본 모델 claude-opus-5-5
@@ -30,6 +31,7 @@ class LLMResult:
     data: dict
     provider: str
     model: str            # 제공자가 알려 준 실제 모델 id (없으면 요청 모델)
+    usage: dict | None = None     # {"input_tokens", "output_tokens"} — complete_json_image 만 채운다. 생각 토큰은 출력에 든다. 셀 수 없으면 None
 
 
 @dataclass(frozen=True)
@@ -84,4 +86,19 @@ def parse_object(text: str) -> dict:
     return data
 
 
-__all__ = ["DEFAULT_MODELS", "LLMConfig", "LLMError", "LLMResult", "PROVIDERS", "make_llm", "parse_object"]
+def token_usage(input_tokens, output_tokens) -> dict | None:
+    """제공자가 알려 준 토큰 수 → usage. 둘 다 음이 아닌 정수가 아니면 셀 수 없는 것이라 None."""
+    ok = all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (input_tokens, output_tokens))
+    return {"input_tokens": input_tokens, "output_tokens": output_tokens} if ok else None
+
+
+# 제공자가 HTTP 상태로 알린 시간 초과 (요청 시간 초과, 게이트웨이·제공자 쪽 마감). 계약의 504 MODEL_TIMEOUT
+TIMEOUT_STATUS = (408, 504)
+
+
+def status_error(status) -> LLMError:
+    return LLMError("timeout", f"{status}") if status in TIMEOUT_STATUS else LLMError("provider", f"{status}")
+
+
+__all__ = ["DEFAULT_MODELS", "LLMConfig", "LLMError", "LLMResult", "PROVIDERS", "TIMEOUT_STATUS", "make_llm", "parse_object", "status_error",
+           "token_usage"]
