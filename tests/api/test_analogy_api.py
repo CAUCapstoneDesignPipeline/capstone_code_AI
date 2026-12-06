@@ -211,7 +211,7 @@ def test_off_is_the_default_and_the_switch_is_read_from_the_environment(monkeypa
     assert Settings.from_env().analogy_llm is True
 
 
-def test_the_llm_concurrency_limit_is_eight_unless_the_environment_says_otherwise(monkeypatch):
+def test_the_llm_concurrency_limit_is_sixteen_unless_the_environment_says_otherwise(monkeypatch):
     monkeypatch.delenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", raising=False)
     assert Settings(service_token=TOKEN, concept_idf=Path("none.json")).analogy_llm_max_concurrency == 16 and Settings.from_env().analogy_llm_max_concurrency == 16
     monkeypatch.setenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", "3")

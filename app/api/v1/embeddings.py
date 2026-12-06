@@ -29,8 +29,6 @@ REQUEST_LOG_RE = re.compile(
     r"임베딩 요청 request_id=(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|na)"
     rf" outcome=(?:{'|'.join(OUTCOMES)}) lock_wait_ms=(?:\d+|na) compute_ms=(?:\d+|na) texts=\d+ tokens=(?:\d+|na) chars=\d+")
 
-LOCK_POLL_S = 0.05      # 잠금을 기다리는 동안 연결이 끊겼는지 보는 간격
-
 
 class _Expired(Exception):
     """임베딩 잠금을 기다리다 이 요청의 마감을 넘겼다."""
@@ -44,10 +42,13 @@ async def _watch_disconnect(request: Request, gone: threading.Event):
     """연결이 끊기면 gone 을 세운다. 계산은 스레드풀 스레드에서 돌아 이벤트 루프의 연결 상태를 직접 볼 수 없다.
     request.is_disconnected() 는 쓰지 않는다: 본문을 읽은 뒤에도 uvicorn 에서는 되지만, 이 앱의 BaseHTTPMiddleware 를
     지나면 늘 False 라 끊김을 못 본다. 대신 receive() 를 기다리면 끊겼을 때 http.disconnect 가 온다 (본문은 이미 읽었다)."""
-    while True:
-        if (await request.receive())["type"] == "http.disconnect":
-            gone.set()
-            return
+    try:
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                gone.set()
+                return
+    except Exception:       # 감시가 실패해도 정상 응답을 바꾸지 않는다. 끊김을 못 볼 뿐이다
+        return
 
 
 @router.post("/embeddings", response_model=EmbeddingsResponse, operation_id="createEmbeddings")
@@ -83,7 +84,7 @@ async def embeddings(request: Request):
     chars = sum(len(it.text) for it in req.items)
     # 요청별 기록. 글 내용은 남기지 않는다 (개수·길이·시간·결과만).
     stat = {"outcome": "error", "lock_wait_ms": None, "compute_ms": None, "tokens": None}
-    gone = threading.Event()        # 연결이 끊겼거나 응답을 포기했다: 아직 계산을 시작하지 않은 작업은 계산하지 않는다
+    gone = threading.Event()        # 연결이 끊겼거나 응답을 포기했다: 아직 잠금을 잡았을 때 이 표시가 서 있으면 계산하지 않고 바로 놓는다
     watcher = asyncio.create_task(_watch_disconnect(request, gone))
     try:
         async with state.inflight:
@@ -93,25 +94,20 @@ async def embeddings(request: Request):
                 # 마감을 넘기거나 연결이 끊긴 요청은 계산하지 않는다. wait_for 는 기다리기만 그만두고 스레드는 남으므로, 막아 두지
                 # 않으면 이미 답한(또는 받을 사람이 없는) 요청이 뒤늦게 잠금을 잡아 계산하고 그 뒤의 요청이 다시 마감을 넘기는 일이 이어진다.
                 # 이미 계산을 시작한 것은 끊지 않는다.
+                # 스레드는 시간·토큰 값만 채운다. 결과(outcome)는 이벤트 루프 쪽에서만 정한다 (응답을 이미 준 요청이 뒤늦게 바뀌지 않게).
                 waited = time.monotonic()
-                while not state.embed_lock.acquire(timeout=max(0.0, min(LOCK_POLL_S, deadline - time.monotonic()))):
-                    if gone.is_set():
-                        stat["lock_wait_ms"] = int((time.monotonic() - waited) * 1000)
-                        raise _Gone()
-                    if time.monotonic() >= deadline:
-                        stat["lock_wait_ms"] = int((time.monotonic() - waited) * 1000)
-                        raise _Expired()
+                got = state.embed_lock.acquire(timeout=max(0.0, deadline - time.monotonic()))   # 한 번에 기다려야 도착 순서가 유지된다
+                stat["lock_wait_ms"] = int((time.monotonic() - waited) * 1000)
+                if not got:
+                    raise _Expired()
                 try:
-                    stat["lock_wait_ms"] = int((time.monotonic() - waited) * 1000)
                     if gone.is_set():
                         raise _Gone()
                     if time.monotonic() >= deadline:
                         raise _Expired()
                     started = time.monotonic()
                     try:
-                        out = embedder.embed([it.text for it in req.items])
-                        stat["outcome"] = "computed"
-                        return out
+                        return embedder.embed([it.text for it in req.items])
                     finally:
                         stat["compute_ms"] = int((time.monotonic() - started) * 1000)
                         stat["tokens"] = getattr(embedder, "last_tokens", None)   # 잠금 안에서 읽는다
@@ -120,7 +116,7 @@ async def embeddings(request: Request):
             try:
                 vectors = await asyncio.wait_for(run_in_threadpool(work), max(0.0, deadline - time.monotonic()))
             except asyncio.TimeoutError:
-                gone.set()                  # 아직 잠금을 기다리는 스레드가 있다면 계산하지 않고 물러나게 한다
+                gone.set()                  # 아직 잠금을 기다리는 스레드가 있다면 잡은 뒤 계산하지 않고 놓게 한다
                 stat["outcome"] = "timeout"
                 raise AiError("MODEL_TIMEOUT")
             except _Expired:
@@ -135,6 +131,7 @@ async def embeddings(request: Request):
                     raise AiError("INPUT_TOO_LARGE", [(f"items.{e.index}.text", "too_large")])
                 stat["outcome"] = "invalid_output"
                 raise AiError("INVALID_MODEL_OUTPUT")
+            stat["outcome"] = "computed"
 
         # 출력 검증 (§3.6): id 집합·개수 일치, 차원, 유한 실수, norm > 0
         if len(vectors) != len(req.items) or any(
