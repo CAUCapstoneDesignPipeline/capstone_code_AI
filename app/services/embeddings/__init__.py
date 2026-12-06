@@ -108,16 +108,22 @@ class SentenceTransformerEmbedder:
         self.max_tokens = int(self._st.max_seq_length)
         self.preprocessing_version = f"prefix:{prefix.strip() or 'none'}-normalized-v1"
         self.cache = VectorCache()
+        self.last_tokens: int | None = None
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         import numpy as np
+        # 이번 호출에서 토큰을 센 글(캐시에 없던 글)의 토큰 합. 한도 검사에서 이미 센 값을 모은 것이라 토크나이저를 더 돌리지 않는다.
+        # 호출자가 embed_lock 안에서 읽는다 (호출이 한 번에 하나라 섞이지 않는다).
+        self.last_tokens = 0
         found = [self.cache.get(t) for t in texts]
         todo = sorted({t for t, v in zip(texts, found) if v is None})
         if todo:
             inputs = [self.prefix + t for t in todo]
             for t, inp in zip(todo, inputs):
                 # 토큰 한도를 넘으면 모델이 몰래 잘라 의미가 바뀐다. 잘라서 성공하지 않고 413 으로 거절한다.
-                if len(self._st.tokenizer(inp)["input_ids"]) > self.max_tokens:
+                n_tokens = len(self._st.tokenizer(inp)["input_ids"])
+                self.last_tokens += n_tokens
+                if n_tokens > self.max_tokens:
                     raise EmbeddingError("too_large", texts.index(t))
             vectors = self._st.encode(inputs, normalize_embeddings=False, convert_to_numpy=True, batch_size=32)
             new = {t: np.array(_normalize([float(v) for v in vec]), dtype=np.float64) for t, vec in zip(todo, vectors)}

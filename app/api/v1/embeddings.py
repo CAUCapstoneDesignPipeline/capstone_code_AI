@@ -1,7 +1,11 @@
 """POST /internal/v1/embeddings (createEmbeddings). 벡터만 만든다. 저장·cosine·threshold 는 BE 책임."""
 
 import asyncio
+import contextlib
+import logging
 import math
+import re
+import threading
 import time
 import unicodedata
 
@@ -14,13 +18,37 @@ from app.schemas.embeddings import EmbeddedItem, EmbeddingsRequest, EmbeddingsRe
 from app.schemas.extract import ResponseMeta
 from app.services.embeddings import EmbeddingError
 
-from .deps import common_checks, parse_model, read_json_body, require_uuid_header
+from .deps import UUID_RE, common_checks, parse_model, read_json_body, require_uuid_header
 
 router = APIRouter()
+log = logging.getLogger("app.embeddings")
+
+# 요청별 기록 한 줄의 형식. 운영(gcp_runtime)은 다른 로그를 가리면서 이 형식의 줄만 그대로 내보내므로, 칸은 숫자·고정 낱말·UUID 뿐이다.
+OUTCOMES = ("computed", "disconnected", "expired", "timeout", "too_large", "invalid_output", "cancelled", "error")
+REQUEST_LOG_RE = re.compile(
+    r"임베딩 요청 request_id=(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|na)"
+    rf" outcome=(?:{'|'.join(OUTCOMES)}) lock_wait_ms=(?:\d+|na) compute_ms=(?:\d+|na) texts=\d+ tokens=(?:\d+|na) chars=\d+")
 
 
 class _Expired(Exception):
     """임베딩 잠금을 기다리다 이 요청의 마감을 넘겼다."""
+
+
+class _Gone(Exception):
+    """이 요청을 보낸 클라이언트가 연결을 끊었다. 받을 사람이 없으니 계산하지 않는다."""
+
+
+async def _watch_disconnect(request: Request, gone: threading.Event):
+    """연결이 끊기면 gone 을 세운다. 계산은 스레드풀 스레드에서 돌아 이벤트 루프의 연결 상태를 직접 볼 수 없다.
+    request.is_disconnected() 는 쓰지 않는다: 본문을 읽은 뒤에도 uvicorn 에서는 되지만, 이 앱의 BaseHTTPMiddleware 를
+    지나면 늘 False 라 끊김을 못 본다. 대신 receive() 를 기다리면 끊겼을 때 http.disconnect 가 온다 (본문은 이미 읽었다)."""
+    try:
+        while True:
+            if (await request.receive())["type"] == "http.disconnect":
+                gone.set()
+                return
+    except Exception:       # 감시가 실패해도 정상 응답을 바꾸지 않는다. 끊김을 못 볼 뿐이다
+        return
 
 
 @router.post("/embeddings", response_model=EmbeddingsResponse, operation_id="createEmbeddings")
@@ -53,33 +81,72 @@ async def embeddings(request: Request):
     state = request.app.state
     if state.inflight.locked():
         raise AiError("AI_BUSY", retry_after=1)
-    async with state.inflight:
-        deadline = time.monotonic() + EMBEDDING_TIMEOUT_S
+    chars = sum(len(it.text) for it in req.items)
+    # 요청별 기록. 글 내용은 남기지 않는다 (개수·길이·시간·결과만).
+    stat = {"outcome": "error", "lock_wait_ms": None, "compute_ms": None, "tokens": None}
+    gone = threading.Event()        # 연결이 끊겼거나 응답을 포기했다: 아직 잠금을 잡았을 때 이 표시가 서 있으면 계산하지 않고 바로 놓는다
+    watcher = asyncio.create_task(_watch_disconnect(request, gone))
+    try:
+        async with state.inflight:
+            deadline = time.monotonic() + EMBEDDING_TIMEOUT_S
 
-        def work():
-            # 마감을 넘긴 요청은 계산하지 않는다. wait_for 는 기다리기만 그만두고 스레드는 남으므로, 막아 두지 않으면
-            # 이미 504 로 답한 요청이 뒤늦게 잠금을 잡아 계산하고 그 뒤의 요청이 다시 마감을 넘기는 일이 이어진다.
-            if not state.embed_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
-                raise _Expired()
-            try:
-                if time.monotonic() >= deadline:
+            def work():
+                # 마감을 넘기거나 연결이 끊긴 요청은 계산하지 않는다. wait_for 는 기다리기만 그만두고 스레드는 남으므로, 막아 두지
+                # 않으면 이미 답한(또는 받을 사람이 없는) 요청이 뒤늦게 잠금을 잡아 계산하고 그 뒤의 요청이 다시 마감을 넘기는 일이 이어진다.
+                # 이미 계산을 시작한 것은 끊지 않는다.
+                # 스레드는 시간·토큰 값만 채운다. 결과(outcome)는 이벤트 루프 쪽에서만 정한다 (응답을 이미 준 요청이 뒤늦게 바뀌지 않게).
+                waited = time.monotonic()
+                got = state.embed_lock.acquire(timeout=max(0.0, deadline - time.monotonic()))   # 한 번에 기다려야 도착 순서가 유지된다
+                stat["lock_wait_ms"] = int((time.monotonic() - waited) * 1000)
+                if not got:
                     raise _Expired()
-                return embedder.embed([it.text for it in req.items])
-            finally:
-                state.embed_lock.release()
-        try:
-            vectors = await asyncio.wait_for(run_in_threadpool(work), max(0.0, deadline - time.monotonic()))
-        except (asyncio.TimeoutError, _Expired):
-            raise AiError("MODEL_TIMEOUT")
-        except EmbeddingError as e:
-            if e.kind == "too_large":       # 토큰 한도 초과: 잘라서 성공하지 않는다 (§6)
-                raise AiError("INPUT_TOO_LARGE", [(f"items.{e.index}.text", "too_large")])
-            raise AiError("INVALID_MODEL_OUTPUT")
+                try:
+                    if gone.is_set():
+                        raise _Gone()
+                    if time.monotonic() >= deadline:
+                        raise _Expired()
+                    started = time.monotonic()
+                    try:
+                        return embedder.embed([it.text for it in req.items])
+                    finally:
+                        stat["compute_ms"] = int((time.monotonic() - started) * 1000)
+                        stat["tokens"] = getattr(embedder, "last_tokens", None)   # 잠금 안에서 읽는다
+                finally:
+                    state.embed_lock.release()
+            try:
+                vectors = await asyncio.wait_for(run_in_threadpool(work), max(0.0, deadline - time.monotonic()))
+            except asyncio.TimeoutError:
+                gone.set()                  # 아직 잠금을 기다리는 스레드가 있다면 잡은 뒤 계산하지 않고 놓게 한다
+                stat["outcome"] = "timeout"
+                raise AiError("MODEL_TIMEOUT")
+            except _Expired:
+                stat["outcome"] = "expired"
+                raise AiError("MODEL_TIMEOUT")
+            except _Gone:
+                stat["outcome"] = "disconnected"
+                raise AiError("MODEL_TIMEOUT")      # 받을 사람이 없는 응답이라 코드는 의미가 없다. 기존 시간 초과와 같게 둔다
+            except EmbeddingError as e:
+                if e.kind == "too_large":       # 토큰 한도 초과: 잘라서 성공하지 않는다 (§6)
+                    stat["outcome"] = "too_large"
+                    raise AiError("INPUT_TOO_LARGE", [(f"items.{e.index}.text", "too_large")])
+                stat["outcome"] = "invalid_output"
+                raise AiError("INVALID_MODEL_OUTPUT")
+            stat["outcome"] = "computed"
 
-    # 출력 검증 (§3.6): id 집합·개수 일치, 차원, 유한 실수, norm > 0
-    if len(vectors) != len(req.items) or any(
-            len(v) != embedder.dims or not all(math.isfinite(x) for x in v) or not any(v) for v in vectors):
-        raise AiError("INVALID_MODEL_OUTPUT")
+        # 출력 검증 (§3.6): id 집합·개수 일치, 차원, 유한 실수, norm > 0
+        if len(vectors) != len(req.items) or any(
+                len(v) != embedder.dims or not all(math.isfinite(x) for x in v) or not any(v) for v in vectors):
+            stat["outcome"] = "invalid_output"
+            raise AiError("INVALID_MODEL_OUTPUT")
+    except asyncio.CancelledError:
+        stat["outcome"] = "cancelled"
+        raise
+    finally:
+        gone.set()
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
+        _log_request(request, len(req.items), chars, stat)
 
     meta = ResponseMeta(
         profileVersion=req.profileVersion, provider=embedder.provider, model=embedder.model,
@@ -89,3 +156,15 @@ async def embeddings(request: Request):
     )
     items = [EmbeddedItem(itemId=it.itemId, vector=v) for it, v in zip(req.items, vectors)]
     return EmbeddingsResponse(context=data["context"], meta=meta, dimensions=embedder.dims, items=items)
+
+
+def _log_request(request: Request, texts: int, chars: int, stat: dict):
+    ok = stat["outcome"] == "computed"
+    # tokens: 이번 요청에서 토큰을 센 글의 합 (캐시에 있던 글은 세지 않는다). 토큰을 세지 않는 embedder 면 na — chars 로 가늠한다.
+    lock_wait, compute, tokens = (stat[k] if isinstance(stat[k], int) else "na" for k in ("lock_wait_ms", "compute_ms", "tokens"))
+    # request_id 는 클라이언트가 보낸 헤더일 수 있다. UUID 형식일 때만 적는다 (소문자로 통일).
+    rid = getattr(request.state, "request_id", None)
+    rid = rid.lower() if isinstance(rid, str) and UUID_RE.fullmatch(rid) else "na"
+    (log.info if ok else log.warning)(
+        "임베딩 요청 request_id=%s outcome=%s lock_wait_ms=%s compute_ms=%s texts=%d tokens=%s chars=%d",
+        rid, stat["outcome"], lock_wait, compute, texts, tokens, chars)
