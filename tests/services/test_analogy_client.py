@@ -1,4 +1,4 @@
-"""비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·토큰 사용량·오류 종류(시간 초과 포함), 요청 안의 호출 세기와 동시 호출 자리(Meter), JSON 뽑기."""
+"""비슷한 개념 추천의 글 → 글 호출: 세 제공자의 요청 모양·추론량·토큰 사용량·오류 종류(시간 초과 포함), 요청 안의 호출 세기와 동시 호출 자리(Meter), JSON 뽑기."""
 
 import logging
 import threading
@@ -76,20 +76,97 @@ def test_a_refusal_or_truncation_is_an_llm_error(provider):
         assert e.value.kind == "invalid_output"
 
 
-def test_request_shapes_have_no_fallback_and_effort_only_for_anthropic():
+def test_request_shapes_have_no_fallback_and_carry_the_effort_to_every_provider():
+    """추론량을 넘기지 않으면 제공자의 기본 생각량으로 돌아 호출 하나가 수십 초씩 걸린다. 세 제공자 모두 설정한 값을 받는다."""
     AnalogyLLM(LLMConfig("anthropic", "claude-sonnet-5-5", effort="high"), client=Recorder(("messages", "create"), anthropic_reply("x"))).complete("프롬프트")
     kw = Recorder.last
     assert kw["messages"] == [{"role": "user", "content": "프롬프트"}] and kw["output_config"] == {"effort": "high"} and kw["model"] == "claude-sonnet-5-5"
     assert "fallbacks" not in kw and "betas" not in kw and "system" not in kw and "tools" not in kw
     AnalogyLLM(LLMConfig("anthropic", "m"), client=Recorder(("messages", "create"), anthropic_reply("x"))).complete("q")
     assert Recorder.last["output_config"] == {"effort": "medium"}                          # 정하지 않으면 medium
-    AnalogyLLM(LLMConfig("openai", "m"), client=Recorder(("responses", "create"), openai_reply("x"))).complete("프롬프트")
-    assert Recorder.last["input"] == "프롬프트" and Recorder.last["store"] is False and "reasoning" not in Recorder.last
-    AnalogyLLM(LLMConfig("google", "m"), client=Recorder(("models", "generate_content"), google_reply("x"))).complete("프롬프트")
-    assert Recorder.last["contents"] == "프롬프트" and Recorder.last["config"].automatic_function_calling.disable is True
+    AnalogyLLM(LLMConfig("openai", "m", effort="low"), client=Recorder(("responses", "create"), openai_reply("x"))).complete("프롬프트")
+    kw = Recorder.last
+    assert kw["input"] == "프롬프트" and kw["store"] is False and kw["reasoning"] == {"effort": "low"} and kw["max_output_tokens"] == 16000
+    AnalogyLLM(LLMConfig("openai", "m"), client=Recorder(("responses", "create"), openai_reply("x"))).complete("q")
+    assert Recorder.last["reasoning"] == {"effort": "medium"}
+    AnalogyLLM(LLMConfig("google", "m", effort="low"), client=Recorder(("models", "generate_content"), google_reply("x"))).complete("프롬프트")
+    cfg = Recorder.last["config"]
+    assert Recorder.last["contents"] == "프롬프트" and cfg.automatic_function_calling.disable is True and cfg.max_output_tokens == 16000
+    assert cfg.thinking_config.thinking_level.value == "LOW" and cfg.thinking_config.thinking_budget is None
+    AnalogyLLM(LLMConfig("google", "m"), client=Recorder(("models", "generate_content"), google_reply("x"))).complete("q")
+    assert Recorder.last["config"].thinking_config.thinking_level.value == "MEDIUM"
 
 
 REQ = httpx.Request("POST", "https://x")
+BAD_REQUEST = {
+    "anthropic": lambda: anthropic.BadRequestError("output_config.effort: not supported", response=httpx.Response(400, request=REQ), body=None),
+    "openai": lambda: openai.BadRequestError("Unsupported parameter: 'reasoning.effort'", response=httpx.Response(400, request=REQ), body=None),
+    "google": lambda: google_errors.ClientError(400, {"error": {"code": 400, "message": "thinking level is not supported", "status": "INVALID_ARGUMENT"}}),
+}
+EFFORT_KEY = {"anthropic": "output_config", "openai": "reasoning", "google": "config"}
+
+
+class Script:
+    """호출마다 정해 둔 응답(또는 예외)을 차례로 돌려주고 받은 인자를 모은다."""
+
+    def __init__(self, path, *responses):
+        self.calls, self._path, self._responses = [], path, list(responses)
+
+    def __getattr__(self, name):
+        if name == self._path[0]:
+            return NS(**{self._path[1]: self._call})
+        raise AttributeError(name)
+
+    def _call(self, **kw):
+        self.calls.append(kw)
+        r = self._responses.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+
+def sent_effort(provider, kw) -> bool:
+    return kw["config"].thinking_config is not None if provider == "google" else EFFORT_KEY[provider] in kw
+
+
+@pytest.mark.parametrize("provider", list(CASES))
+def test_a_model_that_rejects_the_effort_is_called_again_without_it_and_then_never_sent_it(provider):
+    """추론량을 받지 않는 모델에서 요청마다 502 로 죽지 않는다. 400 거절 뒤 추론량 없이 한 번 더 보내고, 되면 그 뒤로는 보내지 않는다."""
+    path, reply, tokens, model = CASES[provider]
+    client = Script(path, BAD_REQUEST[provider](), reply("답 1"), reply("답 2"))
+    llm = AnalogyLLM(LLMConfig(provider, "old-model", effort="high"), client=client)
+    warned = []
+
+    class Collect(logging.Handler):                         # 운영 진입점의 필터가 기록을 고쳐 쓰기 전에, 낸 그대로 받는다
+        def emit(self, record):
+            warned.append(record.getMessage())
+
+    logger, handler = logging.getLogger("app.analogy"), Collect(level=logging.WARNING)
+    logger.addHandler(handler)
+    try:
+        assert llm.complete("비밀 프롬프트").text == "답 1" and llm.complete("둘째").text == "답 2"
+    finally:
+        logger.removeHandler(handler)
+    assert [sent_effort(provider, kw) for kw in client.calls] == [True, False, False]
+    assert len(warned) == 1 and provider in warned[0] and "old-model" in warned[0] and "비밀 프롬프트" not in warned[0] and "답 1" not in warned[0]
+
+
+@pytest.mark.parametrize("provider", list(CASES))
+def test_a_400_that_is_not_about_the_effort_is_a_provider_error_and_the_effort_stays(provider):
+    path, reply, *_ = CASES[provider]
+    client = Script(path, BAD_REQUEST[provider](), BAD_REQUEST[provider](), reply("답"))
+    llm = AnalogyLLM(LLMConfig(provider, "m"), client=client)
+    with pytest.raises(LLMError) as e:
+        llm.complete("q")
+    assert e.value.kind == "provider" and [sent_effort(provider, kw) for kw in client.calls] == [True, False]
+    assert llm.complete("q").text == "답" and sent_effort(provider, client.calls[2])          # 추론량 없이도 400 이었으니 추론량 탓이 아니다
+
+
+def test_an_effort_the_provider_does_not_know_is_sent_as_is_for_the_provider_to_judge():
+    client = Script(("models", "generate_content"), google_reply("x"))
+    with pytest.warns(UserWarning):
+        AnalogyLLM(LLMConfig("google", "m", effort="extreme"), client=client).complete("q")
+    assert client.calls[0]["config"].thinking_config.thinking_level.value == "EXTREME"
 
 
 def google_error(code, status, message="x"):

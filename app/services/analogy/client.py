@@ -1,8 +1,18 @@
 """비슷한 개념 추천의 LLM 단계가 쓰는 글 → 글 호출. 구조화 출력 없이 프롬프트 하나를 보내고 모델이 쓴 글을 받는다 (JSON 은 단계마다 직접 뽑고 검사한다).
 
 제공자 어댑터(app/services/llm)와 같은 규칙: 각 회사의 공식 SDK, SDK 자동 재시도 0, 자동 모델 fallback 없음, 오류는 LLMError(kind) 하나로 통일.
-어댑터와 달리 토큰 사용량도 돌려준다(계약 응답의 usage). 추론량(effort)은 anthropic 호출에만 적용한다.
+어댑터와 달리 토큰 사용량도 돌려준다(계약 응답의 usage).
 호출한 글(프롬프트)과 받은 글은 로그에 남기지 않는다.
+
+추론량(effort): 단계별 설정(AI_ANALOGY_<단계>_LLM_EFFORT, 기본 medium)을 세 제공자 모두에 넘긴다. 넘기지 않으면 제공자의 기본 생각량으로 돌아
+호출 하나가 수십 초씩 걸린다.
+  anthropic   messages.create(output_config={"effort": 값})
+  openai      responses.create(reasoning={"effort": 값})
+  google      GenerateContentConfig(thinking_config=ThinkingConfig(thinking_level=값의 대문자))
+값은 그대로 넘기고 받아들일지는 제공자가 정한다. 제공자가 요청을 400 으로 거절하면(추론량을 받지 않는 모델, 그 제공자에 없는 값) 추론량 없이
+한 번 더 보낸다. 그 호출이 되면 이 모델은 추론량을 받지 않는 것이므로 그 뒤로는 보내지 않고 경고를 한 번 남긴다(제공자와 모델 이름만).
+400 은 모델이 글을 쓰기 전에 돌아오는 거절이라 다시 보내도 계약의 "재시도 없음"(실패한 생성을 되풀이하지 않는다)과 어긋나지 않는다.
+출력 상한(max_output_tokens, 기본 16000)은 세 제공자 모두 생각에 쓴 토큰을 포함한다. 이 단계들의 답은 2천 토큰 안쪽이라 나머지가 생각의 몫이다.
 
 시간 초과: SDK 의 시간 초과 예외와 HTTP 408·504 를 timeout 으로 분류한다(계약의 504 MODEL_TIMEOUT). google SDK 는 제한 시간을 서버에도
 알리므로(X-Server-Timeout) 제한을 넘기면 서버가 504 DEADLINE_EXCEEDED 로 답한다.
@@ -11,6 +21,7 @@
 자리를 기다리다 요청의 마감(deadline)을 넘기면 부르지 않고 LLMError("timeout") 이다 (요청 전체의 시간 초과와 같은 오류).
 """
 
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -22,10 +33,21 @@ from app.services.llm import LLMConfig, LLMError
 OUTPUT_ERRORS = ("invalid_output", "refusal")
 TIMEOUT_STATUS = (408, 504)                     # HTTP 상태로 온 시간 초과 (요청 시간 초과, 게이트웨이·제공자 쪽 마감)
 
+log = logging.getLogger("app.analogy")
+
+
+class _BadRequest(LLMError):
+    """제공자가 요청을 400 으로 거절했다. 추론량을 함께 보냈다면 그 매개변수 때문일 수 있다 (AnalogyLLM.complete 가 추론량 없이 다시 보낸다)."""
+
+    def __init__(self):
+        super().__init__("provider", "400")
+
 
 def _status_error(status) -> LLMError:
     """HTTP 상태로 온 제공자 오류 → LLMError (한도·인증은 부르는 쪽이 먼저 가른다)."""
-    return LLMError("timeout" if status in TIMEOUT_STATUS else "provider", f"{status}")
+    if status in TIMEOUT_STATUS:
+        return LLMError("timeout", f"{status}")
+    return _BadRequest() if status == 400 else LLMError("provider", f"{status}")
 
 
 @dataclass(frozen=True)
@@ -44,23 +66,30 @@ class AnalogyLLM:
             client = _make_client(config)
         self.client, self.config, self.provider, self.model = client, config, config.provider, config.model
         self.effort = config.effort or effort
+        self._send_effort = True                # 이 모델이 추론량을 받지 않는 것이 드러나면 False
 
     def complete(self, prompt: str) -> Completion:
-        if self.provider == "anthropic":
-            return self._anthropic(prompt)
-        if self.provider == "openai":
-            return self._openai(prompt)
-        if self.provider == "google":
-            return self._google(prompt)
-        raise ValueError(self.provider)
+        call = {"anthropic": self._anthropic, "openai": self._openai, "google": self._google}.get(self.provider)
+        if call is None:
+            raise ValueError(self.provider)
+        if not self._send_effort:
+            return call(prompt, None)
+        try:
+            return call(prompt, self.effort)
+        except _BadRequest:
+            done = call(prompt, None)           # 다시 400 이면 추론량 때문이 아니다. 그 오류가 그대로 올라간다
+        if self._send_effort:
+            self._send_effort = False
+            log.warning("비슷한 개념 LLM %s · %s 가 추론량 %s 를 받지 않는다. 추론량 없이 부른다", self.provider, self.model, self.effort)
+        return done
 
-    def _anthropic(self, prompt: str) -> Completion:
+    def _anthropic(self, prompt: str, effort: str | None) -> Completion:
         import anthropic
 
+        extra = {"output_config": {"effort": effort}} if effort else {}
         try:
             r = self.client.messages.create(model=self.model, max_tokens=self.config.max_output_tokens,
-                                            messages=[{"role": "user", "content": prompt}],
-                                            output_config={"effort": self.effort})
+                                            messages=[{"role": "user", "content": prompt}], **extra)
         except anthropic.APITimeoutError as e:          # APIConnectionError 의 하위 클래스라 먼저 잡는다
             raise LLMError("timeout", str(e))
         except anthropic.RateLimitError as e:
@@ -79,11 +108,13 @@ class AnalogyLLM:
         return Completion(text, _count(r, "usage", "input_tokens"), _count(r, "usage", "output_tokens"),
                           getattr(r, "model", None) or self.model)
 
-    def _openai(self, prompt: str) -> Completion:
+    def _openai(self, prompt: str, effort: str | None) -> Completion:
         import openai
 
+        extra = {"reasoning": {"effort": effort}} if effort else {}
         try:
-            r = self.client.responses.create(model=self.model, input=prompt, max_output_tokens=self.config.max_output_tokens, store=False)
+            r = self.client.responses.create(model=self.model, input=prompt, max_output_tokens=self.config.max_output_tokens, store=False,
+                                             **extra)
         except openai.APITimeoutError as e:
             raise LLMError("timeout", str(e))
         except openai.RateLimitError as e:
@@ -99,15 +130,16 @@ class AnalogyLLM:
         return Completion(r.output_text or "", _count(r, "usage", "input_tokens"), _count(r, "usage", "output_tokens"),
                           getattr(r, "model", None) or self.model)
 
-    def _google(self, prompt: str) -> Completion:
+    def _google(self, prompt: str, effort: str | None) -> Completion:
         from google.genai import errors, types
 
         timeouts, transports = _http_errors()
+        extra = {"thinking_config": types.ThinkingConfig(thinking_level=effort.upper())} if effort else {}
         try:
             r = self.client.models.generate_content(
                 model=self.model, contents=prompt,
                 config=types.GenerateContentConfig(max_output_tokens=self.config.max_output_tokens,
-                                                   automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)))
+                                                   automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True), **extra))
         except errors.APIError as e:
             if e.code == 429:
                 raise LLMError("rate_limit", e.message or "")
