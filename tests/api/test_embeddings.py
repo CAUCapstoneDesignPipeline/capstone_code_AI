@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import hashlib
 import json
@@ -115,3 +116,182 @@ def test_embeddings_skip_work_after_deadline(monkeypatch):
         r = post(c)
         assert r.status_code == 200, r.text
         assert calls == [2]
+
+
+# --- 끊긴 요청 건너뛰기 · 요청별 기록 (#56) ---
+
+SECRET_TEXTS = ["비밀스러운 노트 문장 하나", "또 다른 비밀 문장 둘"]
+SECRET_BODY = {**REQUEST, "items": [{"itemId": f"concept-{i}", "text": t} for i, t in enumerate(SECRET_TEXTS)]}
+
+
+class Counting(HashEmbedder):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.calls = []
+
+    def embed(self, texts):
+        self.calls.append(list(texts))
+        return super().embed(texts)
+
+
+def _make_app(embedder):
+    s = Settings(service_token=TOKEN, concept_idf=Path("does-not-exist.json"))
+    return create_app(s, embedders={PROFILE: embedder})
+
+
+def _headers(raw):
+    return [(k.lower().encode(), v.encode()) for k, v in {
+        "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json", "Content-Length": str(len(raw)),
+        "X-Request-Id": str(uuid.uuid4()), "X-Attempt-Id": str(uuid.uuid4()), "Idempotency-Key": STAGE,
+        "X-Input-SHA256": hashlib.sha256(raw).hexdigest(), "Host": "test"}.items()]
+
+
+async def _asgi_post(app, body, disconnect: "asyncio.Event | None" = None):
+    """uvicorn 처럼 본문을 한 번 주고, 그 뒤 receive() 는 연결이 끊길 때까지 기다리다 http.disconnect 를 돌려준다."""
+    raw = json.dumps(body, ensure_ascii=False).encode()
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+             "path": "/internal/v1/embeddings", "raw_path": b"/internal/v1/embeddings", "query_string": b"",
+             "headers": _headers(raw), "client": ("127.0.0.1", 1), "server": ("test", 80), "root_path": ""}
+    sent, state = [], {"body_sent": False}
+    finished = asyncio.Event()
+
+    async def receive():
+        if not state["body_sent"]:
+            state["body_sent"] = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        waits = [asyncio.ensure_future(finished.wait())]
+        if disconnect is not None:
+            waits.append(asyncio.ensure_future(disconnect.wait()))
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        for w in waits:
+            w.cancel()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            finished.set()
+
+    await app(scope, receive, send)
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    return status, b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+
+
+def _disconnect_while_waiting_for_lock(monkeypatch, poll_s):
+    """잠금이 잡혀 있는 동안 요청을 보내고 연결을 끊은 뒤, 잠금을 풀어 준다. (상태, 걸린 시간) 을 돌려준다."""
+    import time
+    import app.api.v1.embeddings as api
+
+    monkeypatch.setattr(api, "EMBEDDING_TIMEOUT_S", 5)
+    monkeypatch.setattr(api, "LOCK_POLL_S", poll_s)
+    embedder = Counting(dims=256)
+    app = _make_app(embedder)
+    seen = {}
+
+    async def scenario():
+        disconnect = asyncio.Event()
+        app.state.embed_lock.acquire()
+        t0 = time.monotonic()
+        task = asyncio.ensure_future(_asgi_post(app, REQUEST, disconnect))
+        await asyncio.sleep(0.3)            # 본문을 읽고 스레드가 잠금을 기다리는 중
+        disconnect.set()
+        await asyncio.sleep(0.3)            # 연결 끊김을 이벤트 루프가 알아채는 시간
+        seen["wait_ended_before_release"] = task.done()
+        app.state.embed_lock.release()
+        status, _ = await asyncio.wait_for(task, 3)
+        seen["elapsed"] = time.monotonic() - t0
+        await asyncio.sleep(0.2)
+        return status
+
+    return asyncio.run(scenario()), embedder, seen
+
+
+def test_disconnected_request_waiting_for_lock_leaves_without_computing(monkeypatch):
+    """잠금을 기다리다 연결이 끊기면 마감을 기다리지 않고 물러나고, 잠금이 풀린 뒤에도 계산하지 않는다."""
+    status, embedder, seen = _disconnect_while_waiting_for_lock(monkeypatch, poll_s=0.05)
+    assert status == 504 and embedder.calls == []
+    assert seen["wait_ended_before_release"]        # 잠금이 풀리기 전에 이미 끝났다 (잠금 대기를 이어가지 않는다)
+
+
+def test_disconnected_request_skips_embed_after_taking_lock(monkeypatch):
+    """잠금을 기다리는 스레드가 연결 끊김을 보지 못하고 잠금을 잡은 경우에도(확인 간격이 길다) 계산하지 않는다."""
+    status, embedder, seen = _disconnect_while_waiting_for_lock(monkeypatch, poll_s=30)
+    assert status == 504 and embedder.calls == []
+    assert not seen["wait_ended_before_release"]    # 스레드는 잠금이 풀릴 때까지 기다렸고, 잡은 뒤에야 건너뛰었다
+
+
+def test_connected_request_still_computes_after_watching(monkeypatch):
+    """연결을 감시해도 정상 요청은 그대로 계산한다 (감시가 끝나지 않아도 응답이 막히지 않는다)."""
+    embedder = Counting(dims=256)
+    status, raw = asyncio.run(_asgi_post(_make_app(embedder), REQUEST))
+    assert status == 200 and len(embedder.calls) == 1
+    got = [it["vector"] for it in json.loads(raw)["items"]]
+    assert got == HashEmbedder(dims=256).embed([it["text"] for it in REQUEST["items"]])
+
+
+def test_response_vectors_equal_direct_embed(client):
+    """엔드포인트가 돌려준 벡터는 embedder 를 직접 부른 값과 같다 (이번 변경이 벡터를 바꾸지 않는다)."""
+    r = post(client)
+    assert r.status_code == 200
+    direct = HashEmbedder(dims=256).embed([it["text"] for it in REQUEST["items"]])
+    assert [it["vector"] for it in r.json()["items"]] == direct
+    assert r.json()["items"] == post(client).json()["items"]
+
+
+def test_request_log_has_numbers_not_text(caplog):
+    class WithTokens(Counting):
+        last_tokens = 11
+
+    embedder = WithTokens(dims=256)
+    with caplog.at_level("INFO", logger="app.embeddings"):
+        with TestClient(_make_app(embedder)) as c:
+            r = post(c, SECRET_BODY)
+    assert r.status_code == 200
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "app.embeddings"]
+    assert len(lines) == 1
+    line = lines[0]
+    chars = sum(len(t) for t in SECRET_TEXTS)
+    for expected in ("outcome=computed", "texts=2", "tokens=11", f"chars={chars}", "lock_wait_ms=", "compute_ms="):
+        assert expected in line, line
+    everything = caplog.text + line
+    for t in SECRET_TEXTS:
+        assert t not in everything
+    for word in ("비밀스러운", "노트 문장", "비밀 문장"):
+        assert word not in everything
+
+
+def test_request_log_for_disconnected_request(monkeypatch, caplog):
+    with caplog.at_level("INFO", logger="app.embeddings"):
+        status, embedder, _ = _disconnect_while_waiting_for_lock(monkeypatch, poll_s=0.05)
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "app.embeddings"]
+    assert status == 504 and len(lines) == 1 and "outcome=disconnected" in lines[0] and "compute_ms=na" in lines[0]
+
+
+def test_sentence_transformer_counts_tokens_without_changing_vectors():
+    """토큰 수는 한도 검사에서 이미 센 값을 모은 것이다 (토크나이저 호출 횟수는 그대로, 벡터도 그대로)."""
+    np = pytest.importorskip("numpy")
+    from app.services.embeddings import SentenceTransformerEmbedder, VectorCache
+
+    class Tok:
+        calls = 0
+
+        def __call__(self, text):
+            Tok.calls += 1
+            return {"input_ids": list(range(len(text.split())))}
+
+    class St:
+        tokenizer = Tok()
+
+        def encode(self, inputs, **_):
+            return np.array([[float(len(t)), 1.0, 2.0] for t in inputs])
+
+    e = object.__new__(SentenceTransformerEmbedder)
+    e.prefix, e.max_tokens, e._st, e.cache, e.last_tokens = "", 5, St(), VectorCache(), None
+    first = e.embed(["a b c", "d e", "a b c"])
+    assert e.last_tokens == 5 and Tok.calls == 2        # 중복은 한 번만 센다
+    again = e.embed(["a b c", "d e"])                    # 캐시에 있는 글은 세지 않는다
+    assert e.last_tokens == 0 and Tok.calls == 2
+    assert again == [first[0], first[1]]
+    with pytest.raises(Exception) as err:
+        e.embed(["one two three four five six"])
+    assert getattr(err.value, "kind", None) == "too_large"

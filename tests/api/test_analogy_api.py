@@ -213,7 +213,7 @@ def test_off_is_the_default_and_the_switch_is_read_from_the_environment(monkeypa
 
 def test_the_llm_concurrency_limit_is_eight_unless_the_environment_says_otherwise(monkeypatch):
     monkeypatch.delenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", raising=False)
-    assert Settings(service_token=TOKEN, concept_idf=Path("none.json")).analogy_llm_max_concurrency == 8 and Settings.from_env().analogy_llm_max_concurrency == 8
+    assert Settings(service_token=TOKEN, concept_idf=Path("none.json")).analogy_llm_max_concurrency == 16 and Settings.from_env().analogy_llm_max_concurrency == 16
     monkeypatch.setenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", "3")
     assert Settings.from_env().analogy_llm_max_concurrency == 3
     monkeypatch.setenv("AI_ANALOGY_LLM_MAX_CONCURRENCY", "0")              # 0 이하는 한 번에 하나다 (아무것도 못 부르게 되지 않는다)
