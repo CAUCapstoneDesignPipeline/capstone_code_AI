@@ -28,7 +28,7 @@ from pathlib import Path
 from experiments.ocr import common
 from experiments.ocr.verdict import JUDGES
 
-DEFAULT_CODEX = "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex"
+DEFAULT_CODEX = "codex"          # PATH 에서 찾는다. 다른 곳에 있으면 --codex-bin 으로 준다
 DEFAULT_COPILOT = "copilot"
 CALL_TIMEOUT = 600
 PARSE_RETRIES = 2

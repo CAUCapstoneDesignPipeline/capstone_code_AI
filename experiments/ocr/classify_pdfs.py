@@ -30,7 +30,7 @@ TINY_PDF_PAGES = 2           # 이 쪽 수 이하면 강의 자료가 아닐 수
 NOTE_APPS = ("goodnotes", "notability", "samsung notes", "samsungnotes",
              "flexcil", "noteshelf", "xodo", "penly", "onenote", "lecturenotes",
              "collanote", "zoomnotes", "notes plus", "liquidtext")
-DEFAULT_EXCLUDES = ["capstone_*", ".worktrees", "output", ".local"]
+DEFAULT_EXCLUDES = [".git", "node_modules", ".venv"]        # 건너뛸 폴더가 더 있으면 --exclude 로 준다
 
 
 def find_pdfs(roots, excludes):
@@ -273,7 +273,7 @@ def main():
     ap.add_argument("roots", nargs="+", help="PDF를 찾을 폴더")
     ap.add_argument("--out-dir", required=True, help="결과를 쓸 폴더")
     ap.add_argument("--exclude", nargs="*", default=DEFAULT_EXCLUDES,
-                    help="건너뛸 폴더 이름 패턴")
+                    help="건너뛸 폴더 이름 패턴 (기본: .git node_modules .venv. 주면 이 목록을 대신한다)")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
 

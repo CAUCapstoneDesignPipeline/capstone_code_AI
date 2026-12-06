@@ -11,11 +11,13 @@ pip install -r experiments/ocr/requirements.txt      # AI 저장소 루트(ai/)�
 ```
 
 - 키와 모델은 `experiments/env.py`가 읽는다 (`.env.experiments` 또는 환경 변수).
-- 판정은 Codex CLI와 Copilot CLI를 하위 프로세스로 부른다. 둘 다 로그인되어 있어야 한다.
+- 판정은 Codex CLI와 Copilot CLI를 하위 프로세스로 부른다. 둘 다 로그인되어 있어야 하고 PATH에서 `codex`, `copilot`을 찾는다. 다른 곳에 있으면 `--codex-bin`, `--copilot-bin`으로 경로를 준다.
 - 모든 명령은 `ai/` 폴더에서 `python -m experiments.ocr.<이름>`으로 돌린다.
 - PDF 입력은 `inventory.json`(`classify_pdfs.py`의 결과)과 그 안의 상대 경로를 풀 기준 폴더(`--pdf-root`)다.
 
 공통 인자: `--inventory`, `--pdf-root`, `--work-dir`.
+
+PDF 목록 만들기(`classify_pdfs.py`): `python -m experiments.ocr.classify_pdfs 폴더 [폴더 ...] --out-dir OUT [--exclude 이름패턴 ...]`. 건너뛸 폴더는 `--exclude`로 준다(기본 `.git node_modules .venv`).
 
 ## 실행 순서
 
