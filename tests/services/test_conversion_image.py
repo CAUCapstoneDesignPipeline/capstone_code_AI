@@ -129,6 +129,24 @@ def test_a_jpeg_that_cannot_be_opened_is_invalid(name, raw):
     assert reject(raw, JPG) == ("image.data", "invalid"), name
 
 
+def sof_segment(raw: bytes) -> bytes:
+    i = raw.index(b"\xff\xc0")
+    return raw[i:i + 2 + struct.unpack(">H", raw[i + 2:i + 4])[0]]
+
+
+def test_a_jpeg_with_a_second_frame_header_is_invalid_whatever_it_claims():
+    """머리에서 읽은 크기를 믿고 열기 때문에 SOF 가 둘이면 뒤의 것이 다른 크기를 말할 수 있다."""
+    sof = sof_segment(JPEG_BASELINE)
+    big = sof.replace(b"\x08\x00\x10\x00\x20", b"\x08\x20\x00\x20\x00")                       # 8192x8192 를 말하는 다른 SOF
+    assert big != sof
+    for second in (sof, big, b"\xff\xc2" + big[2:]):
+        raw = JPEG_BASELINE.replace(sof, sof + second, 1)
+        assert reject(raw, JPG) == ("image.data", "invalid")
+    late = JPEG_BASELINE[:JPEG_BASELINE.index(b"\xff\xda")] + b"\xff\xc2" + sof[2:] + JPEG_BASELINE[JPEG_BASELINE.index(b"\xff\xda"):]
+    assert reject(late, JPG) == ("image.data", "invalid")                                             # 첫 SOF 뒤에 다른 SOFn
+    assert inspect_image(b64(JPEG_BASELINE), JPG).width == 32 and inspect_image(b64(JPEG_PROGRESSIVE), JPG).width == 32     # 하나뿐이면 된다
+
+
 def test_a_jpeg_may_carry_data_after_its_end_marker():
     assert inspect_image(b64(JPEG_BASELINE + b"\x00" * 100 + b"trailer"), JPG).width == 32
 

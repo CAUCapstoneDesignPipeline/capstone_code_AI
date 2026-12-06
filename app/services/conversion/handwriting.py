@@ -5,7 +5,7 @@
 이미지·지시문·모델 응답·markdown 은 로그에 남기지 않는다.
 
 출력 검사 (실패하면 AiError)
-  모양이 스키마와 다름(칸이 모자라거나 더 있음, 글이 아님, lone surrogate)  INVALID_MODEL_OUTPUT
+  모양이 스키마와 다름(칸이 모자라거나 더 있음, 글이 아님), lone surrogate, \n · \t 밖의 C0 제어 문자  INVALID_MODEL_OUTPUT
   markdown 이 NFC 로 맞춘 뒤 50,000자(코드 포인트)를 넘음, unreadable 이 200개를 넘음  OUTPUT_LIMIT_EXCEEDED (자르지 않는다)
   unreadable 의 수가 markdown 의 [읽지 못함] 수와 달라도 오류가 아니다 (모델이 낸 대로 싣는다)
   reason 은 40자, hint 는 200자를 넘으면 잘라 싣는다
@@ -64,8 +64,11 @@ class PageConverter:
         return PageResult(markdown, unreadable, result.usage, result.provider, result.model)
 
 
-def has_lone_surrogate(text: str) -> bool:
-    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in text)
+_UNUSABLE = re.compile("[\ud800-\udfff\x00-\x08\x0b-\x1f]")      # lone surrogate 와 \n · \t 밖의 C0 제어 문자
+
+
+def unusable(text: str) -> bool:
+    return _UNUSABLE.search(text) is not None
 
 
 def read_output(data) -> tuple[str, tuple[tuple[str, str], ...]]:
@@ -77,7 +80,7 @@ def read_output(data) -> tuple[str, tuple[tuple[str, str], ...]]:
     for item in items:
         if not isinstance(item, dict) or set(item) != {"reason", "hint"} or not all(isinstance(item[k], str) for k in item):
             raise AiError("INVALID_MODEL_OUTPUT")
-    if has_lone_surrogate(data["markdown"]) or any(has_lone_surrogate(item[k]) for item in items for k in item):
+    if unusable(data["markdown"]) or any(unusable(item[k]) for item in items for k in item):
         raise AiError("INVALID_MODEL_OUTPUT")
     markdown = unicodedata.normalize("NFC", data["markdown"])
     if len(markdown) > MAX_MARKDOWN or len(items) > MAX_UNREADABLE:

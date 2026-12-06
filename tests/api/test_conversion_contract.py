@@ -1,7 +1,8 @@
-"""쪽 이미지 변환의 실제 응답이 내부 계약(docs 저장소 api/ai-openapi.yaml 의 /conversions/pages)과 같은가. 계약 파일이 없으면 건너뛴다.
+"""쪽 이미지 변환의 실제 응답이 내부 계약(docs 저장소 api/ai-openapi.yaml 의 /conversions/pages)과 같은가.
 
-계약 파일 위치와 스키마 검사기는 챗봇 계약 시험의 것을 쓴다. 계약의 예시 요청이 받아들여지고, 예시 응답과 같은 값을 내는지(모델이 같은 글을 썼다면),
-오류 응답이 계약의 오류 형식과 상태를 따르는지, 계약이 적은 한도가 코드의 한도와 같은지 본다.
+계약은 tests/contracts/ai-conversion-pages.json 사본으로 본다 (PyYAML 도 docs 저장소도 없는 CI 에서도 돈다). 사본이 docs 의 yaml 과 같은지는 yaml 과 docs 가 있을 때만 본다.
+계약의 예시 요청이 받아들여지고, 예시 응답과 같은 값을 내는지(모델이 같은 글을 썼다면), 오류 응답이 계약의 오류 형식과 상태를 따르는지,
+계약이 적은 한도가 코드의 한도와 같은지 본다.
 """
 
 import copy
@@ -9,19 +10,11 @@ import copy
 import pytest
 from fastapi.testclient import TestClient
 
-pytest.importorskip("yaml")
-
-from test_chat_contract import SPEC, conforms, ref
-
 from app.core.config import CONVERSION_MAX_BODY_BYTES, MAX_BODY_BYTES, REQUEST_TIMEOUT_S
 from app.services.conversion import handwriting, image
 from app.services.llm import LLMError
+from contract_util import OP, SCHEMAS, SPEC, conforms, ref
 from conversion_util import FakeImageLLM, body, make, png, post
-
-pytestmark = pytest.mark.skipif(not SPEC or "/conversions/pages" not in SPEC["paths"], reason="계약 파일(api/ai-openapi.yaml 의 /conversions/pages)이 없다")
-
-OP = SPEC["paths"]["/conversions/pages"]["post"] if SPEC and "/conversions/pages" in SPEC["paths"] else None
-SCHEMAS = SPEC["components"]["schemas"] if SPEC else {}
 
 
 def example(kind="requestBody", name="normal"):
@@ -79,26 +72,9 @@ def test_the_answer_without_usage_still_conforms():
     assert "usage" not in d
 
 
-def const_ok(schema, value) -> bool:
-    """계약의 const 값(코드·문구·retryable)이 응답과 같은가."""
-    if "const" in schema and schema["const"] != value:
-        return False
-    return all(const_ok(sub, value[key]) for key, sub in schema.get("properties", {}).items() if isinstance(value, dict) and key in value)
-
-
 def conforms_to_the_declared_error(status, response):
-    """계약이 그 상태에 적은 오류 형식(alternatives 가 있으면 그 가운데 하나)과 const 까지 같은가."""
-    schema = ref(OP["responses"][str(status)]["$ref"])["content"]["application/json"]["schema"]
-    alternatives = schema.get("oneOf", [schema])
-    found = []
-    for alt in alternatives:
-        try:
-            conforms(alt, response.json())
-        except AssertionError:
-            continue
-        if const_ok(alt, response.json()):
-            found.append(alt)
-    assert found, (status, response.text)
+    """계약이 그 상태에 적은 오류 형식(alternatives 가 있으면 그 가운데 하나)과 const(코드·문구·retryable)까지 같은가."""
+    conforms(ref(OP["responses"][str(status)]["$ref"])["content"]["application/json"]["schema"], response.json())
     assert response.json()["error"]["requestId"] == response.headers["X-Request-Id"]
 
 
@@ -178,3 +154,21 @@ def test_the_example_request_uses_a_png_that_the_checks_accept():
     ex = example()["image"]
     img = inspect_image(ex["data"], ex["mediaType"])
     assert (img.width, img.height) == (16, 16)
+
+
+def test_the_contract_copy_is_the_docs_yaml_for_this_operation():
+    """사본(tests/contracts/ai-conversion-pages.json)이 docs 저장소의 yaml 과 같다. yaml 이나 docs 가 없으면 건너뛴다. 다르면 extract_conversion_contract.py 로 다시 뽑는다."""
+    yaml = pytest.importorskip("yaml")
+    import os
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    found = [Path(c) for c in (os.environ.get("AI_CONTRACT_YAML"), root.parent / "docs/api/ai-openapi.yaml", root.parent / "capstone_docs/api/ai-openapi.yaml") if c and Path(c).exists()]
+    if not found:
+        pytest.skip("계약 파일(api/ai-openapi.yaml)이 없다")
+    spec = yaml.safe_load(found[0].read_text(encoding="utf-8"))
+    if "/conversions/pages" not in spec["paths"]:
+        pytest.skip("계약 파일에 /conversions/pages 가 없다")
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "contracts"))
+    from extract_conversion_contract import extract
+    assert extract(spec) == SPEC

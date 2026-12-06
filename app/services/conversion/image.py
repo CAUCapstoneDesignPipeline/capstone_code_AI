@@ -199,11 +199,11 @@ def _jpeg_header(raw: bytes) -> tuple[int, int]:
 
 
 def _jpeg_opens(raw: bytes):
-    frame = scans = False
+    frames = scans = 0
     ended = False
     for marker, _ in _jpeg_segments(raw):
-        frame = frame or marker in _SOF
-        scans = scans or marker == 0xDA
+        frames += marker in _SOF or marker in _OTHER_SOF
+        scans += marker == 0xDA
         ended = marker == 0xD9
-    if not (frame and scans and ended):
+    if frames != 1 or not scans or not ended:           # SOF 는 정확히 하나다. 뒤에 SOF 가 더 있으면 머리에서 읽은 크기를 믿을 수 없다
         raise invalid()

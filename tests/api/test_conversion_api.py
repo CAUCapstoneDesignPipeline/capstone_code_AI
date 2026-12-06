@@ -458,6 +458,82 @@ def test_an_image_error_carries_neither_the_image_nor_its_text():
     assert r.status_code == 400 and SECRET not in r.text and payload["image"]["data"][:40] not in r.text
 
 
+@pytest.mark.parametrize("text", ["a\x00b", "a\x07b", "a\x1bb", "a\rb", "a\x1fb", "\x08", "\x0b", "\x0c"])
+def test_a_control_character_other_than_newline_and_tab_in_the_output_is_502_invalid_model_output(text):
+    for answer in ({"markdown": text, "unreadable": []}, {"markdown": "글", "unreadable": [{"reason": text, "hint": ""}]},
+                   {"markdown": "글", "unreadable": [{"reason": "흐림", "hint": text}]}):
+        with TestClient(make(FakeImageLLM(answer))) as c:
+            r = post(c)
+        assert r.status_code == 502 and code(r) == "INVALID_MODEL_OUTPUT", answer
+
+
+def test_newline_tab_and_ordinary_text_in_the_output_are_kept():
+    answer = {"markdown": "# 제목\n\n| a\tb |\n|---|\n\x7f 가\u2028 😀", "unreadable": [{"reason": "흐림\n", "hint": "\t위"}]}
+    with TestClient(make(FakeImageLLM(answer))) as c:
+        d = post(c).json()
+    assert d["markdown"] == answer["markdown"] and d["unreadable"] == answer["unreadable"]
+
+
+# ======================================================================== 이벤트 루프 · 처리 자리
+
+def test_the_body_checks_run_off_the_event_loop(monkeypatch):
+    """본문이 수 MiB 라 해시·JSON·스키마·base64·이미지 검사가 오래 걸린다. 이벤트 루프에서 돌면 같은 worker 의 다른 요청이 멈춘다."""
+    import threading
+    from app.api.v1 import conversion as route
+    seen = {}
+
+    def spy(name, fn, async_=False):
+        if async_:
+            async def wrapper(*a, **k):
+                seen[name] = threading.get_ident()
+                return await fn(*a, **k)
+        else:
+            def wrapper(*a, **k):
+                seen[name] = threading.get_ident()
+                return fn(*a, **k)
+        monkeypatch.setattr(route, name, wrapper)
+
+    spy("read_raw_body", route.read_raw_body, async_=True)
+    spy("decode_json_body", route.decode_json_body)
+    spy("parse_model", route.parse_model)
+    spy("inspect_image", route.inspect_image)
+    with TestClient(make(FakeImageLLM(ANSWER))) as c:
+        assert post(c).status_code == 200
+    loop = seen["read_raw_body"]
+    assert all(seen[n] != loop for n in ("decode_json_body", "parse_model", "inspect_image")), seen
+
+
+def test_a_busy_server_answers_429_before_it_reads_the_body(monkeypatch):
+    from app.api.v1 import conversion as route
+
+    async def refuse(*a, **k):
+        raise AssertionError("본문을 읽으면 안 된다")
+
+    monkeypatch.setattr(route, "read_raw_body", refuse)
+    app = create_app(Settings(service_token=TOKEN, concept_idf=Path("none.json"), conversion_llm=True, max_inflight=1), conversion_llm=FakeImageLLM(ANSWER))
+    with TestClient(app) as c:
+        asyncio.run(app.state.inflight.acquire())
+        for kw in ({}, {"X-Input-SHA256": "0" * 64}):
+            r = post(c, **kw)
+            assert r.status_code == 429 and code(r) == "AI_BUSY"
+        assert post(c, Authorization="Bearer wrong").status_code == 401           # 인증과 스위치가 먼저다
+
+
+def test_the_other_operations_still_read_their_bodies_the_same_way():
+    """기존 경로가 쓰는 read_json_body 는 그대로 읽고 같은 오류를 낸다."""
+    with TestClient(make(on=False)) as c:
+        raw = b'{"a": 1}'
+        h = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json", "X-Request-Id": str(uuid.uuid4()), "X-Attempt-Id": IDS["attemptId"],
+             "Idempotency-Key": IDS["pageCallId"], "X-Input-SHA256": "0" * 64}
+        r = c.post("/internal/v1/extract", content=raw, headers=h)
+        assert r.status_code == 409 and r.json()["error"]["details"] == [{"field": "header.X-Input-SHA256", "reason": "invalid"}]
+        r = c.post("/internal/v1/extract", content="\ud800".encode("utf-8", "surrogatepass"), headers={**h, "X-Input-SHA256": hashlib.sha256("\ud800".encode("utf-8", "surrogatepass")).hexdigest()})
+        assert r.status_code == 415                                              # UTF-8 이 아닌 본문 (원래 동작 그대로)
+        sur = b'{"a": "\\ud800"}'
+        r = c.post("/internal/v1/extract", content=sur, headers={**h, "X-Input-SHA256": hashlib.sha256(sur).hexdigest()})
+        assert r.status_code == 400 and r.json()["error"]["details"] == [{"field": "body", "reason": "surrogate_boundary"}]
+
+
 # ======================================================================== 요청 형식 · 헤더
 
 def test_an_unknown_route_or_field_or_missing_field_is_400():

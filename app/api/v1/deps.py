@@ -49,9 +49,12 @@ def check_traceparent(request: Request):
         raise AiError("VALIDATION_FAILED", [("header.traceparent", "invalid")])
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
 def has_lone_surrogate(value) -> bool:
     if isinstance(value, str):
-        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+        return _SURROGATE.search(value) is not None            # 글자마다 도는 루프가 아니라 정규식으로 찾는다 (본문이 수 MiB 여도 빠르다)
     if isinstance(value, dict):
         return any(has_lone_surrogate(k) or has_lone_surrogate(v) for k, v in value.items())
     if isinstance(value, list):
@@ -67,8 +70,8 @@ def _reject_duplicate_keys(pairs):
     return dict(pairs)
 
 
-async def read_json_body(request: Request, max_bytes: int = MAX_BODY_BYTES) -> dict:
-    """미디어 타입 → 크기 → X-Input-SHA256 → UTF-8 → JSON(중복 key·lone surrogate 거부) 순서로 검사한다. 본문 상한은 operation 마다 정한다 (기본 2 MiB)."""
+async def read_raw_body(request: Request, max_bytes: int = MAX_BODY_BYTES) -> bytes:
+    """미디어 타입 → 크기 순서로 검사하고 본문 바이트를 읽는다 (읽는 것만 async 다). 본문 상한은 operation 마다 정한다 (기본 2 MiB)."""
     media, _, params = request.headers.get("content-type", "").partition(";")
     charset = re.search(r"charset=([\w-]+)", params, re.I)
     encoding = request.headers.get("content-encoding", "identity").lower()
@@ -81,7 +84,11 @@ async def read_json_body(request: Request, max_bytes: int = MAX_BODY_BYTES) -> d
     raw = await request.body()
     if len(raw) > max_bytes:
         raise AiError("INPUT_TOO_LARGE", [("body", "too_large")])
+    return raw
 
+
+def decode_json_body(request: Request, raw: bytes) -> dict:
+    """X-Input-SHA256 → UTF-8 → JSON(중복 key·lone surrogate 거부) 순서로 검사한다. 본문이 크면 오래 걸리므로 큰 본문의 operation 은 스레드에서 부른다."""
     given = request.headers.get("x-input-sha256")
     if not given or not _SHA.match(given):
         raise AiError("VALIDATION_FAILED", [("header.X-Input-SHA256", "missing" if not given else "invalid")])
@@ -99,6 +106,11 @@ async def read_json_body(request: Request, max_bytes: int = MAX_BODY_BYTES) -> d
     if has_lone_surrogate(data):
         raise AiError("VALIDATION_FAILED", [("body", "surrogate_boundary")])
     return data
+
+
+async def read_json_body(request: Request, max_bytes: int = MAX_BODY_BYTES) -> dict:
+    """미디어 타입 → 크기 → X-Input-SHA256 → UTF-8 → JSON(중복 key·lone surrogate 거부) 순서로 검사한다."""
+    return decode_json_body(request, await read_raw_body(request, max_bytes))
 
 
 _REASONS = {"missing": "missing", "extra_forbidden": "invalid", "greater_than": "out_of_range",

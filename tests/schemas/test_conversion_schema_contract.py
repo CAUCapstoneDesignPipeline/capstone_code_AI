@@ -1,30 +1,17 @@
 """쪽 이미지 변환의 요청·응답 모델이 계약(docs 저장소 api/ai-openapi.yaml 의 AiConversion* 스키마)과 같은 필드·필수 집합·제한을 갖는가.
 
-계약 파일이나 PyYAML 이 없으면 건너뛴다 (CI 에는 둘 다 없다). 계약 파일이 필요 없는 시험은 test_conversion.py 에 있다.
+계약은 tests/contracts/ai-conversion-pages.json 사본으로 본다 (PyYAML 도 docs 저장소도 없는 CI 에서도 돈다). 사본이 yaml 과 같은지는 test_conversion_contract.py 가 본다.
+계약 파일이 필요 없는 시험은 test_conversion.py 에 있다.
 """
 
 import json
-import os
-from pathlib import Path
 
 import pytest
 
 from app.schemas import conversion
+from contract_util import OP, SCHEMAS
 
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def _find() -> Path | None:
-    for c in (os.environ.get("AI_CONTRACT_YAML"), ROOT.parent / "docs/api/ai-openapi.yaml", ROOT.parent / "capstone_docs/api/ai-openapi.yaml"):
-        if c and Path(c).exists():
-            return Path(c)
-    return None
-
-
-yaml = pytest.importorskip("yaml")
-SPEC = yaml.safe_load(_find().read_text(encoding="utf-8")) if _find() else None
-CONTRACT = {n: s for n, s in SPEC["components"]["schemas"].items() if n.startswith("AiConversion")} if SPEC else {}
-needs_contract = pytest.mark.skipif(not CONTRACT, reason="계약 파일(api/ai-openapi.yaml 의 AiConversion*)이 없다")
+CONTRACT = {n: s for n, s in SCHEMAS.items() if n.startswith("AiConversion")}
 SHAPE = ("minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "pattern")
 UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"      # 계약의 format: uuid 를 모델은 이 pattern 으로 검사한다
 
@@ -76,7 +63,6 @@ def model_view(node):
     return out
 
 
-@needs_contract
 @pytest.mark.parametrize("name", sorted(CONTRACT))
 def test_the_model_has_the_same_fields_required_set_and_limits_as_the_contract_schema(name):
     model = getattr(conversion, name)
@@ -87,21 +73,17 @@ def test_the_model_has_the_same_fields_required_set_and_limits_as_the_contract_s
         assert got["properties"][field] == want["properties"][field], f"{name}.{field}"
 
 
-@needs_contract
 def test_the_contract_has_exactly_the_models_this_module_defines():
     assert set(CONTRACT) == {n for n, v in vars(conversion).items() if isinstance(v, type) and v.__module__ == conversion.__name__}
 
 
-@needs_contract
 def test_the_contract_reuses_response_meta_instead_of_defining_its_own():
     assert CONTRACT["AiConversionPageResponse"]["properties"]["meta"] == {"$ref": "#/components/schemas/ResponseMeta"}
-    assert "ResponseMeta" in SPEC["components"]["schemas"] and not [n for n in CONTRACT if "Meta" in n]
+    assert "ResponseMeta" in SCHEMAS and not [n for n in CONTRACT if "Meta" in n]
 
 
-@needs_contract
 def test_the_contracts_request_and_response_examples_validate_against_the_models():
-    op = SPEC["paths"]["/conversions/pages"]["post"]
-    request = op["requestBody"]["content"]["application/json"]["examples"]["normal"]["value"]
+    request = OP["requestBody"]["content"]["application/json"]["examples"]["normal"]["value"]
     conversion.AiConversionPageRequest.model_validate_json(json.dumps(request))
-    for example in op["responses"]["200"]["content"]["application/json"]["examples"].values():
+    for example in OP["responses"]["200"]["content"]["application/json"]["examples"].values():
         conversion.AiConversionPageResponse.model_validate_json(json.dumps(example["value"]))
