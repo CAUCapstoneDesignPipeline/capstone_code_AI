@@ -27,7 +27,7 @@ def code_revision(*files: str) -> str:
 class ReasoningProfile:
     """불변 추론 profile. 검증 profile 은 생성 profile 과 model 또는 prompt 가 달라야 한다 (계약 §5)."""
     id: str
-    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting
+    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting | reminder-sense
     model: str
     prompt: str
     files: tuple[str, ...]
@@ -50,6 +50,8 @@ _DERIVE = ("derive/rules.py", "derive/bigo.py", "derive/facts.py", "derive/korea
 _LINKS = ("links/corpus.py", "links/linker.py", "links/context.py")
 # 대응 작성: 지시문 + 근거 대조. 근거 대조는 문단 분할의 줄 나누기·제목 줄·코드 블록 판정과 JSON 읽기를 가져다 쓴다
 _ANALOGY_MAP = ("analogy/mapping.py", "analogy/prompts.py", "analogy/llm_json.py", "analogy/segment.py", "concepts/markdown.py")
+# 알림 다른 뜻 판정: 입력 글·질문 문구 + Decisions 호출과 확률 읽기 (키워드 추출의 Decisions 판정과 같은 create_answers)
+_REMINDER_SENSE = ("reminder/sense.py", "concepts/judge.py")
 
 REASONING_PROFILES = {p.id: p for p in (
     ReasoningProfile("merge-det-1", "merge", "rules-identity", "merge-rules-1", _ID, ("extractor",)),
@@ -109,4 +111,7 @@ REASONING_PROFILES = {p.id: p for p in (
     # handwriting 길: 멀티모달 LLM 을 한 번 불러 쪽의 Markdown 과 읽지 못한 곳을 받는다. prompt 는 지시문의 판(promptVersion)이다
     ReasoningProfile("conversion-handwriting-llm-1", "conversion-handwriting", "llm", "handwriting-2",
                      ("conversion/handwriting.py", "conversion/prompts.py"), ("conversion_handwriting",)),
+    # 알림 후보 쌍의 다른 뜻 판정 (docs #77, 기본 꺼짐: AI_REMINDER_SENSE_LLM=1 이고 OPENAI_API_KEY 가 있을 때만 준비된다). BE 의 분석 필수 profile 이 아니다
+    # 한 요청의 쌍 전부를 OpenAI Decisions 요청 하나로 묻는다. prompt 는 블록 모양과 두 질문 문구의 판(promptVersion)이다
+    ReasoningProfile("reminder-sense-decisions-1", "reminder-sense", "llm", "reminder-sense-1", _REMINDER_SENSE, ("reminder_sense",)),
 )}

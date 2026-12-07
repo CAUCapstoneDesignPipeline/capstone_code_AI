@@ -64,3 +64,39 @@ def tiny_model(threshold=0.5):
     forest = lambda tree: {"baseline": 0.0, "trees": [tree], "max_depth": 1}
     return P.PairModel({"id": "pairs-test", "features": P.FEATURES, "classes": P.CLASSES, "threshold": threshold, "pair": forest(stump(d, -4.0, 4.0)),
                         "type": {"classes": [0, 1], "per_class": [forest(stump(d + 1, 0.0, 2.0)), forest(stump(d + 2, 0.0, 2.0))]}})
+
+
+class FakeSense:
+    """알림 다른 뜻 판정용 가짜 Decisions 클라이언트 (tests/api/test_reminder_sense_api.py, tests/services/test_reminder_sense.py).
+
+    질문 문구에서 키워드를 읽어 table[키워드] = (sense, explains) 로 답한다 (없으면 default). refuse 는 {(키워드, "sense"|"explains")}.
+    error 가 있으면 그 예외를 올리고, answers 가 있으면 그 목록을 그대로 답한다 (답의 수가 다른 경우). 요청마다 기록한다."""
+
+    def __init__(self, table=None, default=(0.8, 0.6), refuse=(), error=None, answers=None, delay=0.0, model="gpt-test-2026",
+                 usage=SimpleNamespace(input_tokens=1252, output_tokens=0)):
+        self.table, self.default, self.refuse, self.error, self.answers = table or {}, default, set(refuse), error, answers
+        self.delay, self.model, self.usage = delay, model, usage
+        self.calls = []
+        self.decisions = self
+
+    def create(self, model, input, questions):
+        import time
+        self.calls.append((model, input, questions))
+        if self.delay:
+            time.sleep(self.delay)
+        if self.error is not None:
+            raise self.error
+        answers = self.answers
+        if answers is None:
+            answers = []
+            for q in questions:
+                k = re.search(r'keyword "(.*?)"', q["instructions"]).group(1)
+                name = "sense" if "refers to the SAME concept" in q["instructions"] else "explains"
+                if (k, name) in self.refuse:
+                    answers.append(SimpleNamespace(type="refusal"))
+                else:
+                    answers.append(SimpleNamespace(type="predicate", probability=self.table.get(k, self.default)[0 if name == "sense" else 1]))
+        r = SimpleNamespace(answers=answers, model=self.model)
+        if self.usage is not None:
+            r.usage = self.usage
+        return r

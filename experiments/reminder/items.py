@@ -19,23 +19,19 @@ from pathlib import Path
 
 from experiments.reminder import criteria as C
 from experiments.reminder import prepare as P
+# 문장 자르기(줄바꿈 → 공백, 600자)는 서버의 다른 뜻 판정(POST /reminder/sense-decisions)과 같은 것을 쓴다
+from app.services.reminder.sense import SENTENCE_LIMIT, clip  # noqa: F401
 
 TRAP_SEED = "reminder-traps-1"
 TRAP_EACH = 25
 MIN_OLD_CHARS = 40
 GENERIC_WORDS = ("경우", "방법", "결과", "사용", "과정", "문제", "예시", "특징", "종류", "정의", "장점", "단점", "이유",
                  "다음", "부분", "전체", "기본", "필요", "가능", "구조", "단계", "조건", "내용", "개념", "설명")
-SENTENCE_LIMIT = 600
 
 
 def item_id(current_id: str, key: str, old_id: str, old_start: int) -> str:
     raw = json.dumps([current_id, key, old_id, old_start], ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
-
-
-def clip(sentence: str) -> str:
-    """줄바꿈을 공백으로 바꾸고 600자에서 자른다."""
-    return sentence.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")[:SENTENCE_LIMIT]
 
 
 def render(label: str, cur_topic: str, cur_title: str, cur_sentence: str, old_topic: str, old_title: str, old_sentence: str) -> str:

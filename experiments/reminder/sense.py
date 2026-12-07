@@ -43,29 +43,16 @@ from experiments.reminder import criteria as C
 from experiments.reminder import items as I
 from experiments.reminder import judge as J
 from experiments.reminder import prepare as P
+# 질문 문구·입력 글의 모양·확률 읽기의 정본은 서버 코드다 (POST /reminder/sense-decisions 가 같은 것을 보낸다). 여기서는 가져다 쓰기만 한다
+from app.services.reminder.sense import (EXPLAINS_QUESTION, MODEL_ENV, PROMPT_VERSION, QUESTION_NAMES, QUESTION_TEMPLATES,  # noqa: F401
+                                        SENSE_QUESTION, Pair, Side, block, questions_for, read_probability, usage_of)
 
-PROMPT_VERSION = "reminder-sense-1"
-MODEL_ENV = "AI_DECISIONS_MODEL"
 RETRIES = 3
 BACKOFF_S = (2.0, 5.0, 15.0)            # 다시 부르기 전에 기다리는 시간 (세 번)
 RETRY_KINDS = ("rate_limit", "timeout", "provider")
 CLIENT_TIMEOUT_S = 60.0
 WORKERS = 8
 SHOWN_CAP = 5
-
-SENSE_QUESTION = (
-    'In the study-note excerpt above, decide whether the keyword "{k}" refers to the SAME concept in the CURRENT NOTE sentence and in the EARLIER NOTE sentence. '
-    'TRUE only if both use it as the same technical notion, so that the earlier sentence would help a student recall what the keyword means in the current sentence. '
-    'FALSE if the two notes use the word for different notions that merely share the name (for example "정규화" in a database course vs. in statistics, '
-    'or "프로세스" as an OS execution unit vs. a development procedure), if one of them uses it as an ordinary word rather than the technical term, '
-    'or if the earlier sentence is not actually about that concept.')
-EXPLAINS_QUESTION = (
-    'In the study-note excerpt above, decide whether the EARLIER NOTE sentence itself explains the keyword "{k}". '
-    'TRUE only if that sentence states its definition, what it does, how it works, why it is used, or one of its properties, '
-    'so that a student who reads only that sentence would recall what it is. '
-    'FALSE if the sentence only names it, lists it among other items, is a heading or a source line, or mentions it in passing while explaining something else.')
-QUESTION_NAMES = ("sense", "explains")
-QUESTION_TEMPLATES = (SENSE_QUESTION, EXPLAINS_QUESTION)
 
 DEC_THRESHOLDS = tuple(round(i / 10, 1) for i in range(1, 10))
 DEC2_SENSE = (0.3, 0.5, 0.7, 0.9)
@@ -198,40 +185,21 @@ def decision_model() -> str:
     return os.environ.get(MODEL_ENV) or DEFAULT_MODEL
 
 
-def input_text(mark: dict, cur: dict) -> str:
+def pair_of(mark: dict, cur: dict) -> Pair:
+    """후보 하나를 서버의 쌍으로: 지금 노트(cur)의 과목·제목·문장, 예전 노트의 과목·제목·문장."""
     s = mark["source"]
-    return (f"KEYWORD: {mark['label']}\n"
-            f"CURRENT NOTE ({cur['topicName']} / {cur['title']}): {I.clip(mark['current']['sentence']['text'])}\n"
-            f"EARLIER NOTE ({s['topicName']} / {s['title']}): {I.clip(s['sentence']['text'])}")
+    return Pair(mark["label"], Side(cur["topicName"], cur["title"], mark["current"]["sentence"]["text"]),
+                Side(s["topicName"], s["title"], s["sentence"]["text"]))
 
 
-def questions_for(label: str) -> list[dict]:
-    return [{"type": "predicate", "instructions": t.format(k=label)} for t in QUESTION_TEMPLATES]
+def input_text(mark: dict, cur: dict) -> str:
+    """후보 하나의 세 줄 (서버의 block 그대로). 문장은 block 이 줄바꿈을 공백으로 바꾸고 600자에서 자른다."""
+    return block(pair_of(mark, cur))
 
 
 def cache_key(model: str, text: str, questions: list[dict]) -> str:
     raw = json.dumps([model, PROMPT_VERSION, text, questions], ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def read_probability(answer) -> float:
-    """concepts.judge 의 _criteria_probability 와 거절 처리와 같다: 거절이면 0.0, 아니면 predicate 의 확률."""
-    from app.services.concepts.judge import _criteria_probability
-    return 0.0 if answer.type == "refusal" else float(_criteria_probability(answer))
-
-
-def usage_of(response) -> dict | None:
-    """응답에 토큰 사용량이 있으면 {"input", "output"} (있는 것만), 없으면 None."""
-    u = getattr(response, "usage", None)
-    if u is None:
-        return None
-    d = u if isinstance(u, dict) else (u.model_dump() if hasattr(u, "model_dump") else vars(u))
-    out = {}
-    for name, names in (("input", ("input_tokens", "prompt_tokens")), ("output", ("output_tokens", "completion_tokens"))):
-        v = next((d[n] for n in names if isinstance(d.get(n), int) and not isinstance(d.get(n), bool)), None)
-        if v is not None:
-            out[name] = v
-    return out or None
 
 
 class UsageTap:

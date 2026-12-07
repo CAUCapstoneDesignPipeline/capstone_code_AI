@@ -34,11 +34,12 @@ from pathlib import Path
 
 from experiments.reminder import prepare as P
 from experiments.reminder import sense as S
+from app.services.reminder import sense as R
 
 BATCH_TAG = "batch"
 MAX_QUESTIONS = 400                      # 요청 하나가 받는 질문 수의 한도 (openai SDK decisions.create 설명: 1–400)
 MAX_PAIRS = MAX_QUESTIONS // len(S.QUESTION_NAMES)
-SEPARATOR = "\n\n"
+SEPARATOR = R.SEPARATOR
 THRESHOLD = 0.3
 DEFAULT_ARM = "dec2(0.3,0.3)"
 DIFF_STEPS = (0.05, 0.1, 0.3)
@@ -51,13 +52,13 @@ def chunks(rows: list, size: int = MAX_PAIRS) -> list[list]:
 
 
 def batch_input(rows: list[tuple[str, dict]], cur: dict) -> str:
-    """한 노트의 후보 글들(낱개 요청의 입력 글 그대로)을 빈 줄로 잇는다."""
-    return SEPARATOR.join(S.input_text(m, cur) for _, m in rows)
+    """한 노트의 후보 글들(낱개 요청의 입력 글 그대로)을 빈 줄로 잇는다. 서버(POST /reminder/sense-decisions)의 batch_input 그대로다."""
+    return R.batch_input([S.pair_of(m, cur) for _, m in rows])
 
 
 def batch_questions(rows: list[tuple[str, dict]]) -> list[dict]:
-    """후보마다 (sense, explains) 둘을 후보 순서대로 잇는다."""
-    return [q for _, m in rows for q in S.questions_for(m["label"])]
+    """후보마다 (sense, explains) 둘을 후보 순서대로 잇는다. 서버의 batch_questions 그대로다."""
+    return [q for _, m in rows for q in R.questions_for(m["label"])]
 
 
 def batch_key(model: str, text: str, questions: list[dict]) -> str:

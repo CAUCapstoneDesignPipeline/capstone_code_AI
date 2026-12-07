@@ -60,7 +60,8 @@ async def prepare(request: Request, model_cls, operation: str):
     return t0, data, req, profile
 
 
-async def run(request: Request, profile: ReasoningProfile, work):
+async def run(request: Request, profile: ReasoningProfile, work, timeout: float | None = None):
+    """처리 자리 하나를 잡고 work 를 스레드에서 돌린다. timeout 을 주지 않으면 전체 처리 제한(REQUEST_TIMEOUT_S)이다."""
     state = request.app.state
     if not profile.ready(state):
         raise AiError("SERVICE_UNAVAILABLE", retry_after=30)
@@ -68,7 +69,7 @@ async def run(request: Request, profile: ReasoningProfile, work):
         raise AiError("AI_BUSY", retry_after=1)
     async with state.inflight:
         try:
-            return await asyncio.wait_for(run_in_threadpool(work), REQUEST_TIMEOUT_S)
+            return await asyncio.wait_for(run_in_threadpool(work), REQUEST_TIMEOUT_S if timeout is None else timeout)
         except asyncio.TimeoutError:
             raise AiError("MODEL_TIMEOUT")
         except LLMError as e:

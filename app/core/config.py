@@ -37,6 +37,9 @@
   AI_CONVERSION_LLM       1 이면 쪽 이미지 변환(POST /conversions/pages, profile conversion-handwriting-llm-1)을 켠다 (기본 0 — 쪽 이미지가 LLM 제공자로 나가고 호출마다 비용이 든다).
                           모델은 AI_CONVERSION_HANDWRITING_LLM_PROVIDER · _MODEL (둘 다 있어야 한다. 다른 역할의 설정이나 코드의 기본 모델로 물러나지 않는다) 과 _EFFORT (기본 medium).
                           설정이나 제공자 키가 없으면 켜져 있어도 이 경로만 준비되지 않아 503 이다
+  AI_REMINDER_SENSE_LLM   1 이면 알림 후보 쌍의 다른 뜻 판정(POST /reminder/sense-decisions, profile reminder-sense-decisions-1)을 켠다 (기본 0 — 키워드·문장·과목 이름·노트 제목이
+                          OpenAI 로 나가고 호출마다 비용이 든다). OpenAI Decisions 를 OPENAI_API_KEY 와 AI_DECISIONS_MODEL (기본 gpt-6-luna) 로 부른다.
+                          키가 없으면 켜져 있어도 이 경로만 준비되지 않아 503 이다. AI_DECISIONS_JUDGE(키워드 추출의 Decisions 판정)와 따로다: 한쪽을 켜거나 꺼도 다른 쪽은 그대로다
   AI_EMBEDDING_PROFILES   켤 임베딩 profile id, 쉼표로 구분 (기본 없음)
   AI_DEV_UI               1 이면 개발용 playground (/dev/) 를 붙인다. 배포에서는 켜지 않는다
 
@@ -56,6 +59,7 @@ MAX_BODY_BYTES = 2 * 1024 * 1024        # 요청 본문 2 MiB
 CONVERSION_MAX_BODY_BYTES = 6 * 1024 * 1024     # 쪽 이미지 변환(POST /conversions/pages)만 6 MiB: 이미지 4 MiB 의 base64 가 약 5.34 MiB 다
 REQUEST_TIMEOUT_S = 115                 # AI 전체 처리 (BE 호출 제한 130s 안쪽)
 EMBEDDING_TIMEOUT_S = 30
+REMINDER_SENSE_TIMEOUT_S = 30           # 알림 다른 뜻 판정(POST /reminder/sense-decisions)만 AI 전체 처리 30초 (BE 호출 제한 35초 안쪽)
 
 
 @dataclass(frozen=True)
@@ -157,6 +161,7 @@ class Settings:
     analogy_llm: bool = False                  # AI_ANALOGY_LLM: 비슷한 개념 추천 (기본 꺼짐)
     analogy_llm_max_concurrency: int = 16      # AI_ANALOGY_LLM_MAX_CONCURRENCY: 비슷한 개념 추천의 LLM 동시 호출 수 (프로세스 전체)
     conversion_llm: bool = False               # AI_CONVERSION_LLM: 쪽 이미지 변환 (기본 꺼짐)
+    reminder_sense_llm: bool = False           # AI_REMINDER_SENSE_LLM: 알림 후보 쌍의 다른 뜻 판정 (기본 꺼짐)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -182,4 +187,5 @@ class Settings:
             analogy_llm=env("AI_ANALOGY_LLM", "0") == "1",
             analogy_llm_max_concurrency=max(1, int(env("AI_ANALOGY_LLM_MAX_CONCURRENCY", "16"))),
             conversion_llm=env("AI_CONVERSION_LLM", "0") == "1",
+            reminder_sense_llm=env("AI_REMINDER_SENSE_LLM", "0") == "1",
         )
