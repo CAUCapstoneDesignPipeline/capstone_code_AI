@@ -11,6 +11,13 @@
                  mark 는 BE 가 대조할 값만 둔다: key, label, timing, current{start, end, surface}, source{noteId, sentence{start, end, text}}.
                  marks 의 순서도 대조 대상이다.
 
+판정을 입력으로 받는 경로(criteria.Decisions)의 고정 입력은 같은 노트와 설정 위에 두 파일을 더한다.
+  decisions.json           지어낸 판정: {"minSense", "minExplains", "pairs": [{"noteId", "key", "sourceNoteId", "currentSentence", "sourceSentence", "sense", "explains", "scenario"}]}
+                           쌍은 (지금 노트, key, 예전 노트, 지금 문장 글, 예전 문장 글)로 알아본다. sense·explains 가 null 이면 그 질문은 답이 없다.
+                           scenario 는 사람이 읽는 설명이다 (대조에 쓰지 않는다). 문턱 이상(>=)이 통과다.
+  expected-decisions.json  expected.json 과 같은 모양. 같은 (노트, 그만 보기) 경우마다 decisions.json 을 쓴 표시 결과다.
+판정이 있는 쌍은 6번 기준(sense)을 문턱으로 바꿔 거르고, 판정이 없거나 한 질문만 답이 있는 쌍은 6번 기준으로 거른다. 판정을 쓰지 않으면(설정이 꺼져 있으면) expected.json 이 결과다.
+
 BE 는 notes.json 과 config.json 을 읽어 경우마다 같은 표시를 같은 순서로 내야 한다. 위치는 UTF-16 코드 단위다.
 topics.json 은 BE 가 notes.json 의 when 을 채우는 규칙(주제의 학기 순번)을 대조하는 입력이다. 표시를 고르는 기준은 notes.json 의 when 만 본다.
 
@@ -18,10 +25,15 @@ topics.json 은 BE 가 notes.json 의 when 을 채우는 규칙(주제의 학기
   python -m experiments.reminder.parity --write    expected.json 을 현재 코드의 결과로 다시 쓴다
   python -m experiments.reminder.parity --write --add <노트 id> <그만 볼 key> [<key> ...]    그만 보기 경우를 하나 더한다
 
+  python -m experiments.reminder.parity --decisions            expected-decisions.json 이 현재 코드의 결과와 같은지 본다 (다르면 종료 코드 1)
+  python -m experiments.reminder.parity --decisions --write    expected-decisions.json 을 decisions.json 으로 다시 쓴다
+  python -m experiments.reminder.parity --make-decisions       decisions.json 을 노트에서 다시 만들고 expected-decisions.json 도 쓴다 (손으로 고친 값은 사라진다)
+
 expected.json 의 경우마다 (noteId, dismissed)가 입력이고 marks 가 출력이다. --write 는 입력을 읽어 marks 를 다시 계산하고, 빠진 노트에는 dismissed 가 빈 경우를 채운다.
 """
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
@@ -104,6 +116,86 @@ def compute(directory: Path = DIR, extra=()) -> dict:
     return {"cases": cases}
 
 
+# ---------------------------------------------------------------- 판정 입력
+
+DECISIONS = "decisions.json"
+EXPECTED_DECISIONS = "expected-decisions.json"
+MIN_SENSE = MIN_EXPLAINS = 0.3
+# 6번 기준을 통과하는 쌍(kept)과 거르는 쌍(rejected)에 번갈아 매기는 지어낸 판정: (설명, 같은 개념 확률, 설명 확률). 판정이 없는 쌍은 (설명, None, None)으로 둔다.
+KEPT_SCENARIOS = (
+    ("통과 쌍, 판정도 통과", 0.9, 0.8),
+    ("통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름", 0.29, 0.9),
+    ("통과 쌍, 설명이 문턱 아래(0.29)라 판정이 거름", 0.9, 0.29),
+    ("통과 쌍, 판정 없음이라 6번 기준을 따름", None, None),
+    ("통과 쌍, 문턱과 같은 값(0.3, 0.3)이라 통과", 0.3, 0.3),
+    ("통과 쌍, 같은 개념만 답이 있어 판정 없음으로 보고 6번 기준을 따름", 0.1, "null"),
+    ("통과 쌍, 문턱 바로 위(0.31, 0.31)라 통과", 0.31, 0.31),
+    ("통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름", 0.1, 0.9),
+    ("통과 쌍, 설명만 답이 있어 판정 없음으로 보고 6번 기준을 따름", "null", 0.1),
+    ("통과 쌍, 둘 다 낮아(0.05, 0.05) 판정이 거름", 0.05, 0.05),
+)
+REJECTED_SCENARIOS = (
+    ("6번 기준이 거른 쌍, 판정이 통과시킴", 0.9, 0.8),
+    ("6번 기준이 거른 쌍, 같은 개념만 답이 있어 판정 없음으로 보고 6번 기준을 따름", 0.9, "null"),
+    ("6번 기준이 거른 쌍, 판정 없음이라 6번 기준을 따름", None, None),
+)
+STALE = "예전 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
+
+
+def _pair_of(m: dict, note_id: str) -> tuple:
+    return (note_id, m["key"], m["source"]["noteId"], m["current"]["sentence"]["text"], m["source"]["sentence"]["text"])
+
+
+def make_decisions(directory: Path = DIR) -> dict:
+    """노트와 설정에서 지어낸 판정을 만든다. 6번 기준을 끄고 상한 없이 낸 쌍을 노트 순서·고르는 순서대로 세어, 6번 기준을 통과하는 쌍과 거르는 쌍에 시나리오를 번갈아 매긴다."""
+    notes, config = load(directory)
+    off = copy.deepcopy(config)
+    off["sense"].update({"min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0})
+    off["max_marks"] = 10 ** 6
+    on = copy.deepcopy(config)
+    on["max_marks"] = 10 ** 6
+    corpus = C.Corpus(notes)
+    kept, rejected = [], []
+    for n in notes:
+        passing = {(m["key"], m["source"]["noteId"]) for m in C.candidates(n, corpus, on)}
+        for m in C.candidates(n, corpus, off):
+            (kept if (m["key"], m["source"]["noteId"]) in passing else rejected).append(_pair_of(m, n["id"]))
+    pairs, stale = [], None
+
+    def add(pair, name, sense, explains, sentence=None):
+        pairs.append({"noteId": pair[0], "key": pair[1], "sourceNoteId": pair[2], "currentSentence": pair[3], "sourceSentence": sentence or pair[4],
+                      "sense": None if sense == "null" else sense, "explains": None if explains == "null" else explains, "scenario": name})
+
+    for group, scenarios in ((kept, KEPT_SCENARIOS), (rejected, REJECTED_SCENARIOS)):
+        for i, pair in enumerate(group):
+            name, sense, explains = scenarios[i % len(scenarios)]
+            if sense is None and explains is None:           # 판정 없음: 쓰지 않는다
+                stale = stale or (pair if group is kept else None)
+                continue
+            add(pair, name, sense, explains)
+    if stale is not None:                                    # 판정이 없는 통과 쌍 하나에 예전 문장이 다른 오래된 판정을 붙인다 (거르는 값이지만 맞지 않아 쓰이지 않는다)
+        add(stale, STALE, 0.0, 0.0, stale[4] + " (고치기 전)")
+    return {"minSense": MIN_SENSE, "minExplains": MIN_EXPLAINS, "pairs": pairs}
+
+
+def load_decisions(directory: Path = DIR) -> C.Decisions:
+    return C.Decisions.from_json(json.loads((directory / DECISIONS).read_text(encoding="utf-8")))
+
+
+def compute_decisions(directory: Path = DIR) -> dict:
+    """expected.json 과 같은 (노트, 그만 보기) 경우마다 decisions.json 을 쓴 표시를 낸다."""
+    notes, config = load(directory)
+    cfg = C.resolve_config(config)
+    corpus = C.Corpus(notes)
+    decisions = load_decisions(directory)
+    by_id = {n["id"]: n for n in notes}
+    cases = []
+    for note_id, dismissed in read_inputs(directory):
+        ms = C.marks(by_id[note_id], corpus, cfg, frozenset(dismissed), decisions=decisions)
+        cases.append({"noteId": note_id, "dismissed": list(dismissed), "marks": [mark_view(m) for m in ms]})
+    return {"cases": cases}
+
+
 def format_expected(data: dict) -> str:
     """경우 하나가 눈에 들어오게 표시 하나를 한 줄로 쓴다."""
     dump = lambda o: json.dumps(o, ensure_ascii=False, separators=(", ", ": "))
@@ -123,17 +215,40 @@ def format_expected(data: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def check_cases(want: dict, got: dict) -> int:
+    key = lambda c: (c["noteId"], tuple(c["dismissed"]))
+    want_cases, got_cases = {key(c): c for c in want["cases"]}, {key(c): c for c in got["cases"]}
+    bad = [k for k in sorted(set(want_cases) | set(got_cases)) if want_cases.get(k) != got_cases.get(k)]
+    order_bad = [key(c) for c in want["cases"]] != [key(c) for c in got["cases"]]
+    print("같다" if not bad and not order_bad else f"다르다: {len(bad)}개 경우" + (" (순서)" if order_bad else ""))
+    return 1 if bad or order_bad else 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--write", action="store_true", help="expected.json 을 다시 쓴다")
+    ap.add_argument("--write", action="store_true", help="expected.json (--decisions 와 함께면 expected-decisions.json)을 다시 쓴다")
     ap.add_argument("--add", action="append", nargs="+", metavar=("NOTE_ID", "KEY"), default=[],
                     help="--write 와 함께: 그만 보기 경우 하나 (노트 id, key ...)")
+    ap.add_argument("--decisions", action="store_true", help="판정을 입력으로 받는 경로의 고정 입력(expected-decisions.json)을 대상으로 한다")
+    ap.add_argument("--make-decisions", action="store_true", help="decisions.json 을 노트에서 만들고 expected-decisions.json 도 쓴다")
     ap.add_argument("--dir", type=Path, default=DIR)
     args = ap.parse_args(argv)
     if args.add and not args.write:
         ap.error("--add 는 --write 와 함께 쓴다")
     if any(len(a) < 2 for a in args.add):
         ap.error("--add 는 노트 id 와 key 를 하나 이상 받는다")
+    if args.add and (args.decisions or args.make_decisions):
+        ap.error("--add 는 expected.json 의 경우를 더한다. --decisions·--make-decisions 와 함께 쓰지 않는다")
+    if args.make_decisions or args.decisions:
+        path = args.dir / EXPECTED_DECISIONS
+        if args.make_decisions:
+            (args.dir / DECISIONS).write_text(json.dumps(make_decisions(args.dir), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        got = compute_decisions(args.dir)
+        if args.make_decisions or args.write:
+            path.write_text(format_expected(got), encoding="utf-8")
+            print(f"{DECISIONS}, {EXPECTED_DECISIONS} 를 썼다: 판정 {len(load_decisions(args.dir).pairs)}개, 경우 {len(got['cases'])}개, 표시 {sum(len(c['marks']) for c in got['cases'])}개")
+            return 0
+        return check_cases(json.loads(path.read_text(encoding="utf-8")), got)
     got = compute(args.dir, [(a[0], a[1:]) for a in args.add])
     path = args.dir / "expected.json"
     if args.write:
@@ -145,12 +260,7 @@ def main(argv=None) -> int:
     if problems:
         print(f"다르다: when 이 주제의 학기 순번과 다른 노트 {len(problems)}개")
         return 1
-    key = lambda c: (c["noteId"], tuple(c["dismissed"]))
-    want_cases, got_cases = {key(c): c for c in want["cases"]}, {key(c): c for c in got["cases"]}
-    bad = [k for k in sorted(set(want_cases) | set(got_cases)) if want_cases.get(k) != got_cases.get(k)]
-    order_bad = [key(c) for c in want["cases"]] != [key(c) for c in got["cases"]]
-    print("같다" if not bad and not order_bad else f"다르다: {len(bad)}개 경우" + (" (순서)" if order_bad else ""))
-    return 1 if bad or order_bad else 0
+    return check_cases(want, got)
 
 
 if __name__ == "__main__":
