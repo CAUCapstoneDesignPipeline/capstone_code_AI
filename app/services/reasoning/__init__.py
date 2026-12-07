@@ -34,6 +34,8 @@ class ReasoningProfile:
     requires: tuple[str, ...] = ()   # 이 profile 이 쓰는 서버 구성 요소 (app.state 속성): extractor, typer, explainer, edge_judge, explanation_judge, merge_judge, analogy_*
     # 설명 검증: 단계 근거가 아닌 단계 노트의 요청 근거를 문맥 근거로 받아 보조 전제를 인정하는가 (아니면 경로 밖 근거)
     context_evidence: bool = False
+    # 설명 검증: 합성 규칙이 없는 경로의 결론을 규칙 때문에 uncertain 으로 두지 않는다 (내용은 LLM 판정이 본다)
+    rule_optional: bool = False
 
     @property
     def revision(self) -> str:
@@ -74,6 +76,12 @@ REASONING_PROFILES = {p.id: p for p in (
     # det-3 + LLM 이 주장의 근거 뒷받침과 결론의 구체성·새로움을 본다. 구체적이지 않거나 새롭지 않은 결론은 fail
     ReasoningProfile("explanation-hybrid-2", "explanation", "llm", "explanation-llm-2",
                      (*_EX, "reasoning/explanation_llm.py"), ("explanation_judge",), context_evidence=True),
+    # hybrid-2 와 같지만 합성 규칙이 없어도 결론을 가설로 묶지 않는다. 합성 규칙은 관계 유형(A→C)을 정할 뿐이고,
+    # 규칙이 없는 대비·조건 경로(Apriori ↔ ECLAT → TID list)가 오히려 좋은 제안이 많았다 (experiments/llm_only/README.md).
+    # 결론의 근거 뒷받침·구체성·새로움은 hybrid-2 와 같은 LLM 판정이 본다
+    ReasoningProfile("explanation-hybrid-3", "explanation", "llm", "explanation-llm-2",
+                     (*_EX, "reasoning/explanation_llm.py"), ("explanation_judge",), context_evidence=True,
+                     rule_optional=True),
     # 노트 사이 연결·경로 후보. 계약 v0.1.0 에는 없는 AI 쪽 제안 operation (경로·순위는 계약상 BE 책임)
     ReasoningProfile("links-det-1", "links", "kiwi-tfidf-adamic-adar", "links-det-1", _LINKS, ("extractor",)),
     # 같은 방법에 관계를 LLM 으로 보탠다 (extract-hybrid-2 의 관계와 같다). 규칙만으로는 관계가 적어 경로가 거의 없다

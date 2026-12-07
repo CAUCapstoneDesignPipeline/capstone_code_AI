@@ -12,10 +12,12 @@ BE 가 그대로 쓸지, 자기 그래프에서 같은 방법을 구현할지, �
 대응시킨 뒤 /verifications/* 와 /explanations 를 부를 수 있다.
 """
 
+import time
+
 from fastapi import APIRouter, Request
 
 from app.api.v1.extract import select_concepts
-from app.core.config import EXTRACT_PROFILE, EXTRACT_PROFILES
+from app.core.config import EXTRACT_PROFILE, EXTRACT_PROFILES, Settings
 from app.core.errors import AiError
 from app.schemas.reasoning import LinkBridge, LinkPath, LinkSpan, LinkStep, LinksRequest, LinksResponse, NoteLink
 from app.services.concepts.markdown import Utf16Index
@@ -57,12 +59,18 @@ async def note_links(request: Request):
     snapshots = {d.noteId: d for d in (note, *req.candidates)}
     state = request.app.state
 
+    settings = getattr(state, "settings", None) or Settings()
+    # 관계 판정 마감: 요청 시간 제한(REQUEST_TIMEOUT_S) 안에서 색인·경로 계산이 끝나도록 판정에 쓸 시간만 따로 정한다
+    deadline = time.monotonic() + settings.links_typing_seconds
+
     def work():
         extract_profile = EXTRACT_PROFILES[EXTRACT_PROFILE]
         corpus = build_corpus({k: d.body for k, d in snapshots.items()}, state.extractor,
                               lambda ms: select_concepts(ms, extract_profile), policy_types, extract_profile.limits,
                               lock=state.kiwi_lock, typer=state.typer if "typer" in profile.requires else None,
-                              version=f"{state.extractor.method_version}:{profile.revision}", memo=MEMO)
+                              version=f"{state.extractor.method_version}:{profile.revision}", memo=MEMO,
+                              deadline=deadline, order=[note.noteId, *(d.noteId for d in req.candidates)],
+                              workers=settings.links_typing_workers)
         links = related_notes(corpus, note.noteId, req.k, min_confidence=req.minConfidence)
         u16 = {k: Utf16Index(e.text) for k, e in corpus.notes.items()}
 

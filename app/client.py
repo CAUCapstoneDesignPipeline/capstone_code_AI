@@ -9,8 +9,10 @@
       3. /verifications/edges       A→B, B→C 간선이 근거에 정말 쓰여 있는가 (edges-llm-1: LLM 이 근거를 읽고 판정)
       4. /explanations              근거 기반 설명 = 새 지식 제안 (A —합성 유형→ C). 항상 LLM 이 쓴다 (explain-llm-8).
                                     단계 근거와 함께 문맥 근거(/note-links 단계의 context)를 보내 결론이 인용해 풀어 쓴다
-      5. /verifications/explanations 설명의 주장별 판정 (explanation-hybrid-2: 근거 뒷받침·구체성·새로움을 LLM 이 본다)
-      6. 판정 결합 (계약 §5 표): 하나라도 탈락이면 제외, 애매·가정·규칙 없음이면 가설, 아니면 후보.
+      5. /verifications/explanations 설명의 주장별 판정 (explanation-hybrid-3: 근거 뒷받침·구체성·새로움을 LLM 이 본다.
+                                    합성 규칙이 없어도 내용으로 판정한다. 규칙은 결론의 관계 유형을 정할 뿐이다)
+      6. 판정 결합 (계약 §5 표): 하나라도 탈락이면 제외, 애매·가정이면 가설, 아니면 후보.
+         규칙 없음은 검증 profile 이 규칙을 요구할 때(det-3, hybrid-2)만 가설 이유다.
          제외·가설은 보여 주지 않는다 (팀 결정 2026-10-29: 도출 조건이 부족하면 결과에서 뺀다).
          screened.rejected · screened.held 에 이유만 남긴다
   derive_insights    조건부 결론 (R1 구현 적용 · R2 비용 합성):
@@ -33,6 +35,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from app.services.links.corpus import loose_key
+from app.services.reasoning import REASONING_PROFILES
 
 NS = uuid.UUID("5b8f0a52-8f0e-4d5c-9a51-7b0e0c6f3a10")
 _STAMP_FIELDS = ("profileVersion", "provider", "model", "modelRevision", "promptVersion", "schemaVersion",
@@ -91,8 +94,10 @@ class AiClient:
         return data
 
 
-def decide(bridge: str | None, edges: list[str], overall: str, proposed: str | None) -> tuple[str, list[str]]:
-    """계약 §5 표의 BE 처리를 결합한다. (candidate | hypothesis | excluded, 이유들)"""
+def decide(bridge: str | None, edges: list[str], overall: str, proposed: str | None,
+           rule_required: bool = True) -> tuple[str, list[str]]:
+    """계약 §5 표의 BE 처리를 결합한다. (candidate | hypothesis | excluded, 이유들)
+    rule_required=False (explanation-hybrid-3): 합성 규칙이 없는 경로도 다른 판정을 모두 통과하면 후보다."""
     why = []
     if bridge == "different":
         why.append("매개 개념이 두 노트에서 다른 개념입니다")
@@ -108,7 +113,7 @@ def decide(bridge: str | None, edges: list[str], overall: str, proposed: str | N
         why.append("간선 근거가 관계를 분명히 말하지 않습니다")
     if overall == "uncertain":
         why.append("설명에 애매한 주장이나 빈 단계가 있습니다")
-    if proposed is None:
+    if proposed is None and rule_required:
         why.append("합성 규칙이 없습니다")
     return ("hypothesis", why) if why else ("candidate", ["모든 검증을 통과했습니다"])
 
@@ -121,7 +126,7 @@ async def suggest_knowledge(client: AiClient, note: dict, candidates: list[dict]
                             min_confidence: float = 0.0, max_paths: int = 6, pool: int = 12,
                             embedding_profile: tuple[str, int] | None = None,
                             explain_profile: str = "explain-llm-8", links_profile: str = "links-hybrid-1",
-                            edges_profile: str = "edges-llm-2", verify_profile: str = "explanation-hybrid-2",
+                            edges_profile: str = "edges-llm-2", verify_profile: str = "explanation-hybrid-3",
                             taxonomy_codes: frozenset[str] = TAXONOMY_CODES) -> dict:
     """note 와 연결된 노트·새 지식 제안. 단계를 나눠 싼 검사부터 하고 비싼 LLM 설명은 살아남은 경로에만 쓴다.
 
@@ -409,8 +414,9 @@ async def _explain(client, note, p: _Prep, policy, explain_profile, verify_profi
     ver = await client.call("/verifications/explanations", {
         **base(verify_profile), "path": p.path_body, "policy": policy, "explanation": ex["explanation"],
         "generationProvenance": [stamp(ex["meta"])]})
+    rule_required = not getattr(REASONING_PROFILES.get(verify_profile), "rule_optional", False)
     status, why = decide(p.bridge["decision"] if p.bridge else None, [v["outcome"] for v in p.edge_verdicts],
-                         ver["overall"], p.path["proposedTypeCode"])
+                         ver["overall"], p.path["proposedTypeCode"], rule_required)
     result = {"noteId": p.linked_note, "source": s1["fromLabel"], "bridge": p.path["bridge"], "target": s2["toLabel"],
               "steps": [s1, s2], "stepEvidenceIds": [st["evidenceIds"] for st in p.path_body["steps"]],
               "proposedTypeCode": p.path["proposedTypeCode"],

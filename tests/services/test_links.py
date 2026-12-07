@@ -170,3 +170,48 @@ def test_disk_entry_memo_survives_a_new_process_and_ignores_broken_files(tmp_pat
     assert again.get(key) == entry and again.get(("n", "other", '["v1"]')) is None   # 원문이 바뀌면 다른 키
     again._path(key).write_bytes(b"not a pickle")
     assert DiskEntryMemo(tmp_path).get(key) is None                    # 깨진 파일은 없는 것으로 보고 다시 만든다
+
+
+def test_corpus_types_outside_lock_first_note_first_and_skips_after_deadline(tmp_path):
+    """관계 LLM 판정은 캐시만으로 색인을 만든 뒤 모아서 보낸다. 분석하는 노트의 쌍을 먼저 보낸다.
+    마감이 지나 판정하지 못한 노트는 규칙 관계만 쓰고 memo 에 두지 않는다 (다음 요청이 다시 판정한다)."""
+    import json
+    import time
+
+    from app.services.links.corpus import EntryMemo
+    from app.services.llm import LLMResult
+    from app.services.relations import RelationTyper
+
+    class Fake:
+        provider, model = "fake", "m"
+
+        def __init__(self):
+            self.calls = []
+
+        def complete_json(self, system, user, schema, name):
+            items = json.loads(user)
+            self.calls.append([it["sentence"] for it in items])
+            return LLMResult({"items": [{"id": it["id"], "typeCode": "causes", "direction": "a_to_b", "confidence": 0.9}
+                                        for it in items]}, self.provider, self.model)
+
+    ex = ConceptExtractor(ExtractConfig())
+    sel = lambda ms: select_concepts(ms, PROF)
+    texts = {"a": "# 회귀\n\n선형 회귀 그리고 경사 하강법 그리고 손실 함수.\n",
+             "b": "# 저널링\n\n저널링 그리고 파일 시스템 그리고 체크포인트.\n"}
+    rule_only = build_corpus(texts, ex, sel, POLICY, PROF.limits)
+    late, memo = Fake(), EntryMemo()
+    c = build_corpus(texts, ex, sel, POLICY, PROF.limits, typer=RelationTyper(late, tmp_path / "late"), memo=memo,
+                     deadline=time.monotonic() - 1)
+    assert late.calls == [] and {k: e.relations for k, e in c.notes.items()} == \
+        {k: e.relations for k, e in rule_only.notes.items()}
+    assert len(memo._d) == 0                                             # 판정 못 한 노트는 다시 판정하도록 남긴다
+
+    fake = Fake()
+    typer = RelationTyper(fake, tmp_path / "cache", chunk_size=1, workers=1)
+    typed = build_corpus(texts, ex, sel, POLICY, PROF.limits, typer=typer, order=["b", "a"])
+    assert fake.calls                                                    # 규칙이 못 정한 쌍이 있다
+    assert "저널링" in fake.calls[0][0]                                   # 분석하는 노트(b)의 쌍이 먼저
+    assert sum(len(e.relations) for e in typed.notes.values()) > sum(len(e.relations) for e in rule_only.notes.values())
+    again = Fake()
+    build_corpus(texts, ex, sel, POLICY, PROF.limits, typer=RelationTyper(again, tmp_path / "cache"))
+    assert again.calls == []                                             # 판정한 쌍은 캐시에 있다
