@@ -310,6 +310,7 @@ BE 가 할 일 (참조 구현 `app/client.py` `reconcile_cards`, 시험 `tests/s
 | findNoteLinks (제안) | `links-det-1` | 3장. 규칙·구조 관계만 써서 경로가 거의 없다 |
 | extractFacts (제안) | `facts-llm-3` | 4장. LLM(사실 LLM, 기본 effort medium)이 노트에 쓰인 계산용 사실과 원문 구절을 고른다. quote 가 원문에 그대로 없거나 key 모양이 아니면 버림. 이미 쓰인 key 를 받아 맞춘다. 거절이면 사실 없음. 알고리즘·자료 구조·비용을 말하는 낱말이 하나도 없는 노트는 LLM 을 부르지 않고 사실 없음 (`CALC_TERMS`). 노트 원문·knownSubjects 로 캐시 |
 | convertPageImage (제안) | `conversion-handwriting-llm-1` | 쪽 이미지 한 장을 멀티모달 LLM 에 한 번 보내 그 쪽의 Markdown 과 읽지 못한 곳(`[읽지 못함]`)을 받는다. 모델은 `AI_CONVERSION_HANDWRITING_LLM_*`, 지시문은 `handwriting-2`. 응답의 `engineRevision` 은 길·모델·추론량·지시문 판이 바뀌면 달라진다. **기본 꺼짐**(`AI_CONVERSION_LLM`). 이미지는 저장하지 않는다. [평가](eval/handwriting-conversion.md) |
+| decideReminderSenses (제안) | `reminder-sense-decisions-1` | 알림 후보 쌍(키워드, 지금 노트의 문장, 예전 노트의 문장) 최대 40개를 OpenAI Decisions 요청 하나로 묻고 쌍마다 `sense`(같은 개념일 확률)와 `explains`(예전 문장이 설명할 확률)를 받은 그대로 돌려준다. 문턱은 BE가 정한다. 입력 글과 질문 문구는 `app/services/reminder/sense.py`가 정본이고 `meta.promptVersion`은 `reminder-sense-1`이다. 모델은 `AI_DECISIONS_MODEL`, 키는 `OPENAI_API_KEY`이며 분석의 제공자 설정과 `AI_DECISIONS_JUDGE`와 무관하다. **기본 꺼짐**(`AI_REMINDER_SENSE_LLM`). 문장과 결과를 저장하지 않고 로그에 남기지 않는다. 이 경로만 전체 처리 30초. [평가](eval/reminder.md), [운영에서 켜려면](deploy.md#알림-다른-뜻-판정을-운영에서-켜려면) |
 | deriveConclusions (제안) | `derive-rules-1` | 4장 R1·R2 규칙만 (결정적, LLM 없음) |
 | deriveConclusions (제안) | **`derive-sound-1`** (권장) | `derive-rules-1` + 규칙을 통과한 결론을 LLM(soundness LLM, effort medium)이 판정. 사실 추출과 prompt 가 달라 독립 |
 
