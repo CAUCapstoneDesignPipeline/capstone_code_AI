@@ -9,60 +9,9 @@ import json
 import pytest
 
 from app.schemas import conversion
-from contract_util import OP, SCHEMAS
+from contract_util import OP, SCHEMAS, contract_view, model_view
 
 CONTRACT = {n: s for n, s in SCHEMAS.items() if n.startswith("AiConversion")}
-SHAPE = ("minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "pattern")
-UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"      # 계약의 format: uuid 를 모델은 이 pattern 으로 검사한다
-
-
-def contract_view(node):
-    """계약 노드 → 비교용 모양. 다른 스키마를 가리키는 $ref 는 이름만 남긴다."""
-    if "$ref" in node:
-        return {"ref": node["$ref"].rsplit("/", 1)[1]}
-    out = {"type": node.get("type")}
-    if "enum" in node:
-        out["enum"] = set(node["enum"])
-    for k in SHAPE:
-        if k in node:
-            out[k] = node[k]
-    if node.get("format") == "uuid":
-        out["format"] = "uuid"
-    if "items" in node:
-        out["items"] = contract_view(node["items"])
-    if "properties" in node:
-        out["properties"] = {k: contract_view(v) for k, v in node["properties"].items()}
-        out["required"] = set(node.get("required", []))
-    return out
-
-
-def model_view(node):
-    if "$ref" in node:
-        return {"ref": node["$ref"].rsplit("/", 1)[1]}
-    if "anyOf" in node:                                                       # 없을 수 있는 칸(usage)은 기본값 null 이다
-        live = [n for n in node["anyOf"] if n.get("type") != "null"]
-        assert len(live) == 1 and len(node["anyOf"]) == 2
-        return model_view(live[0])
-    out = {"type": node["type"]}
-    if "enum" in node:
-        out["enum"] = set(node["enum"])
-    if "const" in node:
-        out["enum"] = {node["const"]}
-    for k in SHAPE:
-        if k in node:
-            out[k] = node[k]
-    if out.pop("pattern", None) == UUID_PATTERN:
-        out["format"] = "uuid"
-    elif "pattern" in node:
-        out["pattern"] = node["pattern"]
-    if "items" in node:
-        out["items"] = model_view(node["items"])
-    if "properties" in node:
-        out["properties"] = {k: model_view(v) for k, v in node["properties"].items()}
-        out["required"] = set(node.get("required", []))
-    return out
-
-
 @pytest.mark.parametrize("name", sorted(CONTRACT))
 def test_the_model_has_the_same_fields_required_set_and_limits_as_the_contract_schema(name):
     model = getattr(conversion, name)

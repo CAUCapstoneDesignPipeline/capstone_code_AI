@@ -26,8 +26,9 @@ def refs(node, found: set):
             refs(v, found)
 
 
-def extract(spec: dict) -> dict:
-    out = {"paths": {PATH: spec["paths"][PATH]}, "components": {}}
+def extract(spec: dict, path: str = PATH, prefix: str = "AiConversion") -> dict:
+    """path 의 경로와 그것이 가리키는 정의, 그리고 이름이 prefix 로 시작하는 스키마를 뽑는다. 다른 경로의 사본(extract_reminder_sense_contract.py)도 이 함수를 쓴다."""
+    out = {"paths": {path: spec["paths"][path]}, "components": {}}
     todo, seen = set(), set()
     refs(out["paths"], todo)
     while todo:
@@ -40,7 +41,7 @@ def extract(spec: dict) -> dict:
         out["components"].setdefault(section, {})[name] = node
         refs(node, todo)
     for name, node in spec["components"]["schemas"].items():
-        if name.startswith("AiConversion"):
+        if name.startswith(prefix):
             out["components"].setdefault("schemas", {})[name] = node
     return json.loads(json.dumps(out, sort_keys=True))
 
