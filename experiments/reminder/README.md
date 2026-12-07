@@ -81,12 +81,17 @@
 
 1. `sense_batch decide --out OUT --run <회차> [--dry-run] [--workers 8]`: 노트마다 요청 하나를 보내 `sense-decisions-batch.json` 을 쓴다. 캐시는 낱개와 같은 폴더를 쓰고 키만 다르다.
 2. `sense_batch compare --out OUT --run <회차> [--arm 'dec2(0.3,0.3)'] [--all-arms]`: 같은 후보의 낱개 확률과 묶음 확률의 차이(분포, 문턱을 넘나든 후보)와 팔(rule6, 낱개, 묶음)의 표를 `sense-batch-eval.json` 에 쓰고 통과 기준을 본다. 모델을 다시 부르지 않는다.
-3. `sense_batch limit --out OUT --questions 400 401`: 지어낸 글로 질문 수 한도를 확인한다.
+3. `sense_batch crosscheck --out OUT --run <회차>`: 묶음 판정으로 기준 모듈의 판정 경로를 돌려 묶음 팔과 노트마다 견준다(아래 절).
+4. `sense_batch limit --out OUT --questions 400 401`: 지어낸 글로 질문 수 한도를 확인한다.
 
 ### 판정을 입력으로 받는 경로
 
-`criteria.marks(..., decisions=criteria.Decisions(min_sense, min_explains))` 는 후보 쌍마다 (같은 개념 확률, 설명 확률)을 받는다. 판정이 있는 쌍은 6번 기준 대신 문턱(이상)으로 거르고, 판정이 없거나 한 질문만 답이 있는 쌍은 6번 기준으로 거른다. `decisions` 를 주지 않으면 지금과 결과가 같다.
-BE 대조용 고정 입력은 `tests/experiments/fixtures/reminder/parity/` 의 `decisions.json`(지어낸 판정)과 `expected-decisions.json`(그 판정을 쓴 표시)이고, 형식은 `parity.py` 머리에 있다. `python -m experiments.reminder.parity --decisions` 로 대조하고 `--make-decisions` 로 다시 만든다.
+`criteria.marks(..., decisions=criteria.Decisions)` 는 후보 쌍마다 (같은 개념 확률, 설명 확률)을 받는다. 설정 `sense.decision`(`enabled`, `prompt_version`, `min_sense`, `min_explains`)이 켜졌을 때만 읽고, 기본과 `production.json` 은 꺼져 있다.
+키워드마다 먼저 6번 기준을 적용하지 않고 가장 좋은 예전 노트를 고른다(판정을 물은 쌍). 그 쌍에 쓸 수 있는 판정(같은 두 문장, 같은 `prompt_version`, 두 확률 모두 있음)이 있으면 그 키워드는 판정만으로 정한다: 두 확률이 문턱 이상(`>=`)이면 그 쌍을 두고, 아니면 표시하지 않는다(다른 예전 노트로 넘어가지 않는다). 쓸 수 있는 판정이 없으면(없음, 한 질문만 답이 있음, 문장이 바뀜, 다른 `prompt_version`) 그 키워드는 6번 기준을 적용한 지금의 계산 그대로다. 정렬과 상한은 그대로다.
+`decisions` 를 주지 않거나 비었거나 `enabled` 가 false 이면 결과와 trace 가 지금과 같다.
+
+BE 대조용 고정 입력은 `tests/experiments/fixtures/reminder/parity/` 의 `decisions.json`(지어낸 판정과 켠 `decision` 설정)과 `expected-decisions.json`(그 판정을 쓴 표시)이고, 형식은 `parity.py` 머리에 있다. `python -m experiments.reminder.parity --decisions` 로 대조하고 `--make-decisions` 로 다시 만든다.
+`sense_batch crosscheck --out OUT --run <회차>` 는 묶음 판정을 이 경로에 넣어 노트마다 보인 표시를 묶음 팔과 견준다. 판정이 전부 있는 자료에서는 같아야 한다.
 
 ## 키 설정
 

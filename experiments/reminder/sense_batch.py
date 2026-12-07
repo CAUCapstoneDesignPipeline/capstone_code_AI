@@ -3,6 +3,7 @@
 
   python -m experiments.reminder.sense_batch decide  --out OUT --run <회차> [--dry-run] [--workers 8]
   python -m experiments.reminder.sense_batch compare --out OUT --run <회차> [--baseline-config experiments/reminder/configs/production.json] [--arm 'dec2(0.3,0.3)'] [--all-arms]
+  python -m experiments.reminder.sense_batch crosscheck --out OUT --run <회차> [--baseline-config ...] [--arm 'dec2(0.3,0.3)']
   python -m experiments.reminder.sense_batch limit   --out OUT      [--questions 401]      질문 수 한도를 가짜 글로 확인한다 (노트를 읽지 않는다)
 
 요청 구성: 입력 글은 후보마다의 글(sense.input_text: KEYWORD, CURRENT NOTE, EARLIER NOTE 세 줄)을 marks.json 의 후보 순서대로 빈 줄 하나로 이은 것이고,
@@ -17,6 +18,8 @@ decide    노트마다 요청 하나. 요청마다 OUT/sense/cache/<sha256(모�
 compare   낱개 결과(sense-decisions.json)와 묶음 결과의 차이와, 같은 문턱을 적용한 팔의 표를 낸다. 라벨은 이미 모은 것(표시 판정)이고 모델을 다시 부르지 않는다.
           결과 rounds/<회차>/sense-batch-eval.json. 수치만 담는다: 키워드·제목·문장은 쓰지 않는다.
           통과 기준(확인용에서만 뜻이 있다): 묶음 팔의 정밀도가 rule6 팔 이상이고 양(표시가 나온 노트의 비율)이 rule6 팔보다 크다.
+crosscheck 묶음 판정을 기준 모듈의 판정 경로(criteria.marks(..., decisions=), 설정 sense.decision)에 넣어 그 분할의 노트마다 보인 표시를 묶음 팔과 견준다.
+          판정이 전부 있는 자료에서는 같아야 한다. 다른 노트는 개수와 종류만 센다 (rounds/<회차>/sense-batch-crosscheck.json, 노트 id·문장은 쓰지 않는다).
 """
 
 import argparse
@@ -349,6 +352,73 @@ def cmd_compare(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- 기준 모듈의 판정 경로와 팔
+
+def decisions_of(marks: dict, items: dict, prompt_version: str = S.PROMPT_VERSION):
+    """marks.json 의 후보 쌍과 판정 결과(문항 id -> sense, explains)를 criteria.Decisions 로 옮긴다. 답이 없는 후보는 None 으로 둔다."""
+    from experiments.reminder import criteria as C
+    out = C.Decisions()
+    for nid, rows in S.ordered_candidates(marks):
+        for iid, m in rows:
+            a = items.get(iid) or {}
+            out.add(nid, m["key"], m["source"]["noteId"], m["current"]["sentence"]["text"], m["source"]["sentence"]["text"], prompt_version, a.get("sense"), a.get("explains"))
+    return out
+
+
+def path_vs_arm(corpus, note_ids: list[str], marks: dict, items: dict, config: dict, arm_name: str = DEFAULT_ARM, rule6_ids=frozenset()) -> dict:
+    """기준 모듈의 판정 경로가 낸 표시(앞에서 max_marks 개)와 팔 계산(sense.keep_function, 후보 순서대로 거른 뒤 앞에서 max_marks 개)을 노트마다 견준다.
+    config 는 설정(production 꼴)이고 이 안에서 sense.decision 을 켜고 문턱을 팔의 문턱으로 바꾼다. 다른 노트는 개수와 종류만 센다."""
+    import copy
+    from experiments.reminder import criteria as C
+    arm = S.parse_arm(arm_name)
+    if arm.kind not in ("dec", "dec2") or arm.rule6:
+        raise SystemExit("판정 경로와 견줄 수 있는 팔은 dec(t), dec2(t,u) 다")
+    cfg = C.resolve_config(copy.deepcopy(config))
+    cfg["sense"]["decision"] = {"enabled": True, "prompt_version": S.PROMPT_VERSION, "min_sense": arm.t, "min_explains": arm.u if arm.u is not None else 0.0}
+    decisions = decisions_of(marks, items)
+    keep = S.keep_function(arm, set(rule6_ids), None, items)
+    rows_by = dict(S.ordered_candidates(marks))
+    cands = {iid for rows in rows_by.values() for iid, _ in rows}
+    res = {"arm": arm.name, "notes": 0, "same": 0, "differ": 0, "order_only": 0, "shown_arm": 0, "shown_path": 0, "path_only": 0, "arm_only": 0,
+           "path_only_not_candidate": 0, "arm_only_missing_note": 0}
+    for nid in note_ids:
+        if nid not in corpus.by_id:
+            continue
+        want = [iid for iid, _ in rows_by.get(nid, []) if keep(iid)][:cfg["max_marks"]]
+        got = [S.candidate_id(nid, m) for m in C.marks(corpus.by_id[nid], corpus, cfg, decisions=decisions)]
+        res["notes"] += 1
+        res["shown_arm"] += len(want)
+        res["shown_path"] += len(got)
+        if want == got:
+            res["same"] += 1
+            continue
+        res["differ"] += 1
+        res["order_only"] += set(want) == set(got)
+        res["path_only"] += len(set(got) - set(want))
+        res["arm_only"] += len(set(want) - set(got))
+        res["path_only_not_candidate"] += len({i for i in got if i not in set(want) and i not in cands})
+    return res
+
+
+def cmd_crosscheck(args) -> int:
+    from experiments.reminder import criteria as C
+    marks = S.read_run(args.out, args.run)
+    run_dir = args.out / "rounds" / args.run
+    batch = S.optional_json(run_dir / "sense-decisions-batch.json")
+    if batch is None:
+        raise SystemExit("sense-decisions-batch.json(묶음)이 없다")
+    config = json.loads(args.baseline_config.read_text(encoding="utf-8"))
+    corpus = C.Corpus(P.load_notes(args.out))
+    ids, _ = S.baseline_ids(args.out, marks, args.baseline_config)
+    cand_ids = {i for _, rows in S.ordered_candidates(marks) for i, _ in rows}
+    res = path_vs_arm(corpus, P.load_split(args.out)[marks["split"]], marks, batch["items"], config, args.arm, ids & cand_ids)
+    P.write_json(run_dir / "sense-batch-crosscheck.json", res)
+    print(f"회차 {args.run}: 노트 {res['notes']}개 중 같은 노트 {res['same']}개, 다른 노트 {res['differ']}개 (순서만 다른 노트 {res['order_only']}개), "
+          f"보인 표시 팔 {res['shown_arm']}개 경로 {res['shown_path']}개, 경로에만 있는 표시 {res['path_only']}개 (후보가 아닌 것 {res['path_only_not_candidate']}개), 팔에만 있는 표시 {res['arm_only']}개")
+    print(f"저장: {run_dir / 'sense-batch-crosscheck.json'}")
+    return 0
+
+
 # ---------------------------------------------------------------- 질문 수 한도
 
 def cmd_limit(args) -> int:
@@ -376,7 +446,7 @@ def cmd_limit(args) -> int:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    for name in ("decide", "compare", "limit"):
+    for name in ("decide", "compare", "crosscheck", "limit"):
         p = sub.add_parser(name)
         p.add_argument("--out", type=Path, required=True)
         if name != "limit":
@@ -384,14 +454,16 @@ def main(argv=None):
         if name == "decide":
             p.add_argument("--dry-run", action="store_true", help="호출 없이 요청 수와 캐시에 있는 수만 보인다")
             p.add_argument("--workers", type=int, default=S.WORKERS)
-        if name == "compare":
+        if name in ("compare", "crosscheck"):
             p.add_argument("--arm", default=DEFAULT_ARM)
+        if name == "compare":
             p.add_argument("--all-arms", action="store_true", help="모든 팔을 계산해 고른 팔도 낸다")
+        if name in ("compare", "crosscheck"):
             p.add_argument("--baseline-config", type=Path, default=Path("experiments/reminder/configs/production.json"))
         if name == "limit":
             p.add_argument("--questions", type=int, nargs="+", default=[MAX_QUESTIONS, MAX_QUESTIONS + 1])
     args = ap.parse_args(argv)
-    return {"decide": cmd_decide, "compare": cmd_compare, "limit": cmd_limit}[args.command](args)
+    return {"decide": cmd_decide, "compare": cmd_compare, "crosscheck": cmd_crosscheck, "limit": cmd_limit}[args.command](args)
 
 
 if __name__ == "__main__":
