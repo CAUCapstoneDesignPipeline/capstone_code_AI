@@ -147,6 +147,7 @@ REJECTED_SCENARIOS = (
     ("6번 기준이 거른 쌍, 다른 promptVersion의 판정(통과하는 값)이라 없는 것으로 보고 6번 기준을 따름", 0.9, 0.8, OLD_PROMPT_VERSION),
 )
 STALE = "예전 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
+STALE_CURRENT = "지금 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
 OTHER_FAILS = "가장 좋은 쌍의 판정이 거르는 값이고 다른 예전 노트는 6번 기준을 통과하지만 표시하지 않는다"
 OTHER_ONLY = "가장 좋은 쌍에는 판정이 없고 다른 쌍에만 판정(거르는 값)이 있다. 그 판정은 쓰이지 않고 6번 기준을 따름"
 BEST_PASSES = "가장 좋은 쌍의 판정이 통과이고 다른 쌍의 판정은 거르는 값이다. 가장 좋은 쌍이 표시됨"
@@ -204,16 +205,20 @@ def make_decisions(directory: Path = DIR) -> dict:
     special = {a[0], b[0], c[0]}
     kept = [p for p, ok in best if ok and p not in special]
     rejected = [p for p, ok in best if not ok and p not in special]
-    stale = None
+    free = []                                                # 판정이 없는 통과 쌍 (오래된 판정을 붙일 자리)
     for group, scenarios in ((kept, KEPT_SCENARIOS), (rejected, REJECTED_SCENARIOS)):
         for i, pair in enumerate(group):
             name, sense, explains, *version = scenarios[i % len(scenarios)]
             if sense is None and explains is None:           # 판정 없음: 쓰지 않는다
-                stale = stale or (pair if group is kept else None)
+                if group is kept:
+                    free.append(pair)
                 continue
             add(pair, name, sense, explains, *version)
-    if stale is not None:                                    # 판정이 없는 통과 쌍 하나에 예전 문장이 다른 오래된 판정을 붙인다 (거르는 값이지만 맞지 않아 쓰이지 않는다)
-        add(stale, STALE, 0.0, 0.0, sentence=stale[4] + " (고치기 전)")
+    if free:                                                 # 판정이 없는 통과 쌍 하나에 예전 문장이 다른 오래된 판정을 붙인다 (거르는 값이지만 맞지 않아 쓰이지 않는다)
+        add(free[0], STALE, 0.0, 0.0, sentence=free[0][4] + " (고치기 전)")
+    if len(free) > 1:                                        # 다른 하나에는 지금 문장이 다른 오래된 판정을 붙인다 (같은 까닭으로 쓰이지 않는다)
+        stale = free[1]
+        add((*stale[:3], stale[3] + " (고치기 전)", stale[4]), STALE_CURRENT, 0.0, 0.0)
     return {"decision": dict(DECISION_CONFIG), "pairs": pairs}
 
 

@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -114,6 +115,32 @@ def test_an_answer_count_or_a_probability_that_cannot_be_read_is_invalid_output(
     with pytest.raises(LLMError) as e:
         R.SenseJudge(FakeSense(answers=answers), "m").decide(pairs3())
     assert e.value.kind == "invalid_output"
+
+
+@pytest.mark.parametrize("answers", [FakeSense.MISSING, None, {"0": 0.5}, "answers", 3])
+def test_a_response_without_an_answer_list_is_invalid_output(answers):
+    with pytest.raises(LLMError) as e:
+        R.SenseJudge(FakeSense(answers=answers), "m").decide(pairs3())
+    assert e.value.kind == "invalid_output"
+
+
+def test_the_call_is_bounded_by_the_deadline():
+    client = FakeSense()
+    R.SenseJudge(client, "m").decide(pairs3(), deadline=time.monotonic() + 10)
+    t = client.timeouts[0]
+    assert 9 < t.pool + t.connect + t.write + t.read <= 10
+    R.SenseJudge(client, "m").decide(pairs3())
+    assert client.timeouts[1] is None                                               # 마감이 없으면 클라이언트의 제한 그대로
+    with pytest.raises(LLMError) as e:
+        R.SenseJudge(client, "m").decide(pairs3(), deadline=time.monotonic() - 0.1)
+    assert e.value.kind == "timeout" and len(client.calls) == 2                      # 남은 시간이 없으면 부르지 않는다
+
+
+@pytest.mark.parametrize("remaining", [29.9, 10.0, 2.0, 0.01])
+def test_call_timeout_splits_the_time_left_so_that_the_phases_add_up_to_it(remaining):
+    t = R.call_timeout(remaining)
+    assert t.pool + t.connect + t.write + t.read == pytest.approx(remaining) and min(t.pool, t.connect, t.write, t.read) > 0
+    assert t.pool <= 1 and t.connect <= 3 and t.write <= 3
 
 
 def test_usage_is_none_unless_both_token_counts_are_given_and_the_model_falls_back_to_the_requested_one():

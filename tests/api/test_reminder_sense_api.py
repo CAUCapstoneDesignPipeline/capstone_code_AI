@@ -328,9 +328,42 @@ def test_a_repeated_keyword_is_400_on_that_pair():
     assert not client.calls and "스택" not in r.text
 
 
-def test_keywords_that_differ_only_in_case_or_spaces_are_different_strings():
+@pytest.mark.parametrize("first, second", [("Stack", "stack"), ("스택", " 스택 "), ("call stack", "Call  Stack"), ("ß", "SS"), ("교착 상태", "교착\u3000상태")])
+def test_keywords_that_are_the_same_after_folding_case_and_spaces_are_400(first, second):
+    """질문이 keyword 표기로만 블록을 가리키므로 계약(완전 일치)보다 엄격하게 본다."""
+    client = FakeSense()
+    with TestClient(make(client)) as c:
+        r = post(c, body([a_pair(0, first), a_pair(1, "큐"), a_pair(2, second)]))
+    assert r.status_code == 400 and r.json()["error"]["details"] == [{"field": "pairs.2.keyword", "reason": "duplicate"}] and not client.calls
+
+
+def test_a_keyword_inside_another_keyword_is_accepted():
+    """한 표기가 다른 표기의 일부인 것은 막지 않는다 (한계: 질문이 어느 블록을 가리키는지 모델이 헷갈릴 수 있다)."""
     with TestClient(make(FakeSense())) as c:
-        assert post(c, body([a_pair(0, "Stack"), a_pair(1, "stack"), a_pair(2, "stack ")])).status_code == 200
+        assert post(c, body([a_pair(0, "스택"), a_pair(1, "스택 프레임"), a_pair(2, "호출 스택")])).status_code == 200
+
+
+CONTROLS = ["\t", "\x0b", "\x0c", "\x00", "\x1b", "\x1f", "\x85", "\u2028", "\u2029"]
+FIELDS = [("keyword",), ("current", "topicName"), ("current", "title"), ("current", "sentence"), ("earlier", "topicName"), ("earlier", "title"), ("earlier", "sentence")]
+
+
+@pytest.mark.parametrize("char", CONTROLS)
+@pytest.mark.parametrize("path", FIELDS)
+def test_line_separators_and_control_characters_in_any_text_are_400(path, char):
+    client = FakeSense()
+    with TestClient(make(client)) as c:
+        r = post(c, with_field(1, path, f"앞{char}뒤"))
+    assert r.status_code == 400 and code(r) == "VALIDATION_FAILED" and not client.calls
+    assert r.json()["error"]["details"] == [{"field": "pairs.1." + ".".join(path), "reason": "invalid"}]
+
+
+def test_a_straight_double_quote_in_a_keyword_is_400_but_curly_quotes_and_quotes_in_sentences_are_accepted():
+    client = FakeSense()
+    with TestClient(make(client)) as c:
+        r = post(c, with_field(0, ("keyword",), '교착" 상태'))
+        assert r.status_code == 400 and r.json()["error"]["details"] == [{"field": "pairs.0.keyword", "reason": "invalid"}] and not client.calls
+        pairs = [a_pair(0, "“교착 상태”", '그는 "교착 상태"라고 썼다.', '"교착 상태"는 멈춘 상태이다.', cur={"topicName": '주제 "1"', "title": '제목 "a"'})]
+        assert post(c, body(pairs)).status_code == 200
 
 
 def test_a_repeated_pair_id_is_400_even_in_another_case():
@@ -370,6 +403,11 @@ def _status_error(cls, status):
 
 @pytest.mark.parametrize("client, status, name, retryable", [
     (FakeSense(answers=[]), 502, "INVALID_MODEL_OUTPUT", False),
+    (FakeSense(answers=FakeSense.MISSING), 502, "INVALID_MODEL_OUTPUT", False),       # 응답에 answers 가 없다
+    (FakeSense(answers=None), 502, "INVALID_MODEL_OUTPUT", False),
+    (FakeSense(answers={"0": 0.5}), 502, "INVALID_MODEL_OUTPUT", False),             # 목록이 아니다
+    (FakeSense(answers="answers"), 502, "INVALID_MODEL_OUTPUT", False),
+    (FakeSense(answers=[None] * 6), 502, "INVALID_MODEL_OUTPUT", False),
     (FakeSense(answers=[SimpleNamespace(type="predicate", probability=0.5)] * 5), 502, "INVALID_MODEL_OUTPUT", False),
     (FakeSense(answers=[SimpleNamespace(type="predicate", probability=0.5)] * 7), 502, "INVALID_MODEL_OUTPUT", False),
     (FakeSense(answers=[SimpleNamespace(type="predicate", probability=1.2)] * 6), 502, "INVALID_MODEL_OUTPUT", False),
@@ -386,6 +424,24 @@ def test_model_and_provider_errors_map_to_the_contracts_codes_and_the_model_is_c
         r = post(c)
     assert r.status_code == status and code(r) == name and r.json()["error"]["retryable"] is retryable, r.text
     assert len(client.calls) == 1 and SECRET not in r.text and "decisions" not in r.json()
+
+
+def test_the_provider_call_gets_the_time_left_until_30_seconds_after_the_request_arrived():
+    client = FakeSense()
+    with TestClient(make(client)) as c:
+        assert post(c).status_code == 200
+    t = client.timeouts[0]
+    total = t.pool + t.connect + t.write + t.read
+    assert 25 < total <= 30 and min(t.pool, t.connect, t.write, t.read) > 0
+
+
+def test_an_unexpected_error_is_500_and_the_call_is_still_logged(caplog, plain_root_logging):
+    with caplog.at_level(logging.INFO, logger="app.reminder"):
+        with TestClient(make(FakeSense(error=RuntimeError(SECRET))), raise_server_exceptions=False) as c:
+            r = post(c)
+    assert r.status_code == 500 and code(r) == "INTERNAL" and SECRET not in r.text
+    lines = [x.getMessage() for x in caplog.records if x.name == "app.reminder"]
+    assert len(lines) == 1 and lines[0].endswith("result=INTERNAL") and "pairs=3" in lines[0] and SECRET not in lines[0]
 
 
 def test_the_whole_request_is_cut_at_30_seconds_with_a_504(monkeypatch):

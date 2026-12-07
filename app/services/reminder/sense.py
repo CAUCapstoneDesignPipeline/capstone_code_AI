@@ -11,6 +11,7 @@
 
 import math
 import os
+import time
 from dataclasses import dataclass
 
 PROFILE_ID = "reminder-sense-decisions-1"
@@ -20,8 +21,10 @@ MODEL_ENV = "AI_DECISIONS_MODEL"
 SENTENCE_LIMIT = 600
 MAX_PAIRS = 40                          # 한 요청의 쌍 수 상한 (계약). 질문은 80개로 Decisions 한도 400개 안이다
 SEPARATOR = "\n\n"
-# 요청 하나의 지연은 측정에서 중앙값 0.38초, 가장 긴 것 0.81초였다. 전체 처리 30초 안에 끝나야 하므로 SDK 가 안에서 다시 부르지 않고
-# (제공자 한도를 기다리다 30초를 넘기지 않게. 다시 부르는 것은 BE 가 한다) 한 번의 시간 제한을 25초로 둔다
+# 요청 하나의 지연은 측정에서 중앙값 0.38초, 가장 긴 것 0.81초였다. SDK 는 안에서 다시 부르지 않는다 (제공자 한도를 기다리다 30초를 넘기지 않게.
+# 다시 부르는 것은 BE 가 한다). 시간 제한은 호출마다 요청이 도착한 때부터 남은 시간으로 건다 (call_timeout). SDK 의 제한은 단계(연결 대기·연결·보내기·
+# 읽기)마다 따로 걸리므로 남은 시간을 단계에 나누어 그 합이 남은 시간을 넘지 않게 한다. 읽기 제한은 바이트 사이의 간격이라 응답이 아주 천천히 흘러오면
+# 넘길 수 있지만 그때는 경로의 전체 제한(30초)이 먼저 504 로 답한다. CLIENT_TIMEOUT_S 는 마감 없이 부를 때(실험·시험)의 단계별 제한이다
 CLIENT_TIMEOUT_S = 25.0
 CLIENT_RETRIES = 0
 
@@ -101,15 +104,31 @@ def usage_of(response) -> dict | None:
     return out or None
 
 
-class _Tap:
-    """client.decisions.create 의 응답을 받아 둔다 (create_answers 는 answers 만 돌려준다). 요청마다 새로 만든다."""
+def call_timeout(remaining: float):
+    """남은 시간(초)을 SDK 의 단계별 제한으로 나눈다: 연결 대기 1초·연결 3초·보내기 3초까지(남은 시간이 짧으면 그 비율로), 나머지는 읽기. 합이 남은 시간이다."""
+    import openai
+    r = max(remaining, 0.001)
+    pool, connect, write = min(1.0, r / 8), min(3.0, r / 4), min(3.0, r / 4)
+    return openai.Timeout(connect=connect, read=r - pool - connect - write, write=write, pool=pool)
 
-    def __init__(self, client):
-        self._client, self.response = client, None
+
+class _Tap:
+    """client.decisions.create 에 남은 시간의 제한을 얹고 응답을 받아 둔다 (create_answers 는 answers 만 돌려준다). 요청마다 새로 만든다."""
+
+    def __init__(self, client, deadline: float | None):
+        self._client, self._deadline, self.response = client, deadline, None
         self.decisions = self
 
     def create(self, **kwargs):
+        from app.services.llm import LLMError
+        if self._deadline is not None:
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise LLMError("timeout", "no time left")
+            kwargs["timeout"] = call_timeout(remaining)
         self.response = self._client.decisions.create(**kwargs)
+        if not isinstance(getattr(self.response, "answers", None), list):      # 답 목록이 없거나 목록이 아니다
+            raise LLMError("invalid_output", "answers is not a list")
         return self.response
 
 
@@ -128,15 +147,16 @@ class SenseJudge:
     def __init__(self, client, model: str):
         self.client, self.model = client, model
 
-    def decide(self, pairs: list[Pair]) -> SenseResult:
-        """Decisions 요청 하나. 제공자 오류·답의 수가 질문의 수와 다름·확률을 읽지 못함은 LLMError."""
+    def decide(self, pairs: list[Pair], deadline: float | None = None) -> SenseResult:
+        """Decisions 요청 하나. deadline(time.monotonic 기준)이 있으면 호출 전체를 그때까지로 묶는다.
+        제공자 오류·시간 초과·답의 수가 질문의 수와 다름·응답이나 확률을 읽지 못함은 LLMError."""
         from app.services.concepts.judge import create_answers
         from app.services.llm import LLMError
-        tap = _Tap(self.client)
-        answers = create_answers(tap, self.model, batch_input(pairs), batch_questions(pairs))
+        tap = _Tap(self.client, deadline)
         try:
+            answers = create_answers(tap, self.model, batch_input(pairs), batch_questions(pairs))
             probs = [read_probability(a) for a in answers]
-        except (TypeError, ValueError, AttributeError) as e:
+        except (TypeError, ValueError, AttributeError, KeyError) as e:
             raise LLMError("invalid_output", type(e).__name__) from e
         if not all(math.isfinite(p) and 0.0 <= p <= 1.0 for p in probs):
             raise LLMError("invalid_output", "probability out of range")

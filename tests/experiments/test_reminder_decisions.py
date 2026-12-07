@@ -19,6 +19,8 @@ ON = PAR.decision_config()                                        # config.json 
 PAIRS = C.Decisions.from_json(DECISIONS)
 EXPECTED = {(c["noteId"], tuple(c["dismissed"])): c for c in json.loads((D / PAR.EXPECTED_DECISIONS).read_text(encoding="utf-8"))["cases"]}
 BASE = {(c["noteId"], tuple(c["dismissed"])): c for c in json.loads((D / "expected.json").read_text(encoding="utf-8"))["cases"]}
+STALES = (PAR.STALE, PAR.STALE_CURRENT)                 # 문장이 바뀐 뒤의 오래된 판정: 쌍이 맞지 않아 쓰이지 않는다
+
 
 
 def keys_of(case):
@@ -129,7 +131,7 @@ def test_fixture_is_current_and_regenerates_identically():
 
 def test_fixture_covers_the_cases_that_the_server_must_get_right():
     names = {p["scenario"] for p in DECISIONS["pairs"]}
-    assert len(names) == 17 and {PAR.STALE, PAR.OTHER_FAILS, PAR.OTHER_ONLY, PAR.BEST_PASSES} <= names
+    assert len(names) == 18 and {PAR.STALE, PAR.STALE_CURRENT, PAR.OTHER_FAILS, PAR.OTHER_ONLY, PAR.BEST_PASSES} <= names
     assert {0.29, 0.3, 0.31} <= {p["sense"] for p in DECISIONS["pairs"]} | {p["explains"] for p in DECISIONS["pairs"]}
     assert any(p["sense"] is None and p["explains"] is not None for p in DECISIONS["pairs"])
     assert any(p["explains"] is None and p["sense"] is not None for p in DECISIONS["pairs"])
@@ -137,7 +139,7 @@ def test_fixture_covers_the_cases_that_the_server_must_get_right():
     assert all((p["sense"] is None or 0 <= p["sense"] <= 1) and (p["explains"] is None or 0 <= p["explains"] <= 1) for p in DECISIONS["pairs"])
     off = {**CONFIG, "sense": {**CONFIG["sense"], "min_topic_overlap": 0, "min_key_context": 0}}
     best = {(n["id"], m["key"], m["source"]["noteId"]) for n in NOTES for m in C.candidates(n, CORPUS, uncapped(off))}
-    judged = {(p["noteId"], p["key"], p["sourceNoteId"]) for p in DECISIONS["pairs"] if usable(p) and p["scenario"] != PAR.STALE}
+    judged = {(p["noteId"], p["key"], p["sourceNoteId"]) for p in DECISIONS["pairs"] if usable(p) and p["scenario"] not in STALES}
     assert best - judged and judged - best                                          # 판정이 없는 가장 좋은 쌍도, 가장 좋은 쌍이 아닌 쌍에 단 판정도 있다
 
 
@@ -149,7 +151,7 @@ def test_a_pair_with_a_usable_decision_decides_its_keyword_and_other_pairs_follo
         got = shown(p["noteId"], ON, PAIRS)
         base = shown(p["noteId"], CONFIG)
         pair = (p["key"], p["sourceNoteId"])
-        if usable(p) and p["scenario"] != PAR.STALE:
+        if usable(p) and p["scenario"] not in STALES:
             assert (pair in got) == passes(p), p["scenario"]                         # 6번 기준의 결과와 상관없이 문턱이 정한다
         else:
             assert (pair in got) == (pair in base), p["scenario"]                    # 쓸 수 있는 판정이 없다: 6번 기준의 결과와 같다
@@ -203,6 +205,13 @@ def test_stale_and_old_prompt_version_decisions_are_ignored():
     fixed = copy.deepcopy(DECISIONS)
     next(p for p in fixed["pairs"] if p["scenario"] == PAR.STALE)["sourceSentence"] = stale["sourceSentence"].removesuffix(" (고치기 전)")
     assert pair not in shown(stale["noteId"], ON, C.Decisions.from_json(fixed))                    # 문장이 맞으면 그 판정이 쓰인다
+    stale = by_scenario(PAR.STALE_CURRENT)[0]                                        # 지금 문장이 바뀐 경우도 같다
+    pair = (stale["key"], stale["sourceNoteId"])
+    assert (stale["sense"], stale["explains"]) == (0.0, 0.0) and stale["currentSentence"].endswith(" (고치기 전)")
+    assert pair in shown(stale["noteId"], CONFIG) and pair in shown(stale["noteId"], ON, PAIRS)
+    fixed = copy.deepcopy(DECISIONS)
+    next(p for p in fixed["pairs"] if p["scenario"] == PAR.STALE_CURRENT)["currentSentence"] = stale["currentSentence"].removesuffix(" (고치기 전)")
+    assert pair not in shown(stale["noteId"], ON, C.Decisions.from_json(fixed))
     old = [p for p in DECISIONS["pairs"] if p["promptVersion"] == PAR.OLD_PROMPT_VERSION]
     assert len(old) >= 2 and any(passes(p) for p in old) and any(not passes(p) for p in old)
     current = copy.deepcopy(DECISIONS)
@@ -232,7 +241,7 @@ def test_decision_reason_is_traced_for_every_keyword_a_decision_removed():
     for n in NOTES:
         C.marks(n, CORPUS, uncapped(ON), trace=trace, decisions=PAIRS)
     rejected = {(e["noteId"], e["key"], e["sourceId"]) for e in trace if e["reason"] == "decision"}
-    failing = {(p["noteId"], p["key"], p["sourceNoteId"]) for p in DECISIONS["pairs"] if usable(p) and not passes(p) and p["scenario"] not in (PAR.STALE, PAR.OTHER_ONLY, PAR.BEST_PASSES)}
+    failing = {(p["noteId"], p["key"], p["sourceNoteId"]) for p in DECISIONS["pairs"] if usable(p) and not passes(p) and p["scenario"] not in (*STALES, PAR.OTHER_ONLY, PAR.BEST_PASSES)}
     assert rejected == failing
 
 

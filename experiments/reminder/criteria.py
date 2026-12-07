@@ -47,6 +47,8 @@ note 의 모양: {"id", "topic": 문자열|None, "when": 정수|None, "title", "
 선택 인자 trace: 리스트를 주면 키워드가 빠진 이유를 사건으로 덧붙인다 ({"noteId", "key", "reason", ...}). 결과는 바뀌지 않는다. 이유:
   dismissed, shape(detail), common_df, common_topics, same_topic·later·topic_overlap·key_context·not_explained·no_sentence·min_score·decision(sourceId, 판정이 통과시키지 않아 그 키워드를 뺌),
   outranked(sourceId, by), skipped_sentence(sourceId, kind, definition), capped(rank.current 가 켜져 있으면 current 도). 고정 입력(parity)이 가려야 할 경우를 세는 데 쓴다.
+  3b 에서 쓸 수 있는 판정이 있는 키워드는 가장 좋은 쌍을 조용히(quiet) 고르므로, 판정이 통과시킨 키워드에는 예전 노트마다의 사건(3a 의 이유, outranked 등)이
+  남지 않고 판정이 거른 키워드에는 decision 하나만 남는다. 3a 만 본 trace 보다 사건이 적다 (결과는 같은 규칙 그대로다).
 
 timing.source 는 서버가 when 을 무엇으로 채우는지 적어 두는 값이다: "when"(기본, 노트의 when), "term"(최상위 주제의 수강 학기 순번), "created"(노트 작성 시각, 초).
 이 모듈은 값을 쓰지 않고 늘 노트의 when 을 견준다. 허용 값만 검사한다.

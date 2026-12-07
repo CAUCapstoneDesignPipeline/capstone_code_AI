@@ -555,6 +555,17 @@
    "sense": 0.0,
    "explains": 0.0,
    "scenario": "예전 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
+  },
+  {
+   "noteId": "38cbcb67-a916-5955-9847-a762d31b758b",
+   "key": "교착 상태",
+   "sourceNoteId": "73446f48-3ec6-5efc-bd0e-004737177e50",
+   "currentSentence": "교착 상태는 잠금을 서로 기다리는 문제였다. (고치기 전)",
+   "sourceSentence": "교착 상태는 두 트랜잭션이 서로 상대가 가진 잠금을 기다리며 멈추는 상태이다.",
+   "promptVersion": "reminder-sense-1",
+   "sense": 0.0,
+   "explains": 0.0,
+   "scenario": "지금 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
   }
  ]
 }
