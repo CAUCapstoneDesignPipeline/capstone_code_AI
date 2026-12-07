@@ -6,7 +6,7 @@
 검사 순서: 인증·X-Request-Id → 스위치·준비 → 헤더·본문(2 MiB)·스키마 → 헤더와 context 의 id(409) → 글자(400) → 겹치는 pairId·keyword(400) → 처리 자리(429)
 → Decisions 한 번(504) → 출력 검사(502).
 스키마의 길이·개수 제한(쌍 40개, 문장 600자 등)을 넘는 것은 413 이 아니라 400 VALIDATION_FAILED 다 (계약의 오류 표).
-계약보다 엄격한 검사 셋(400): 글에 줄 구분 문자·제어 문자가 있음(계약은 CR·LF 만 적었다), keyword 에 곧은 큰따옴표가 있음(질문 문구의 "{k}" 를 닫는다),
+계약보다 엄격한 검사 셋(400): 글에 줄 구분 문자·탭이 아닌 제어 문자가 있음(계약은 CR·LF 만 적었다), keyword 에 곧은 큰따옴표가 있음(질문 문구의 "{k}" 를 닫는다),
 대소문자와 공백을 접으면 같은 keyword(질문이 keyword 표기로만 블록을 가리킨다). 한 keyword 가 다른 keyword 의 일부인 것은 막지 않는다.
 전체 처리 제한은 이 경로만 30초다 (REMINDER_SENSE_TIMEOUT_S). 확률은 반올림하지 않고 그대로 싣는다. 문턱은 BE 가 정한다.
 AI 는 문장과 결과를 저장하지 않는다. 키워드·주제 이름·제목·문장·제공자 요청과 응답은 로그에 남기지 않는다:
@@ -32,8 +32,9 @@ from .reasoning import build, run
 
 router = APIRouter()
 log = logging.getLogger("app.reminder")
-# 줄 구분 문자와 제어 문자: C0 전부(탭·VT·FF 포함), NEL(U+0085), 줄 구분자(U+2028), 문단 구분자(U+2029). BE 는 줄바꿈을 공백으로 바꿔 보내므로 정상 요청에는 없다
-_CONTROL = re.compile("[\x00-\x1f\x85\u2028\u2029]")
+# 탭은 받는다: 노트 문장에 흔하고 실험도 그대로 보냈다 (clip 은 줄바꿈만 바꾼다). CR·LF 는 스키마가 먼저 거절한다
+# 줄 구분 문자와 제어 문자: 탭·LF 를 뺀 C0(VT·FF 포함), NEL(U+0085), 줄 구분자(U+2028), 문단 구분자(U+2029). BE 는 줄바꿈을 공백으로 바꿔 보내므로 정상 요청에는 없다
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x85\u2028\u2029]")
 
 
 def parse_request(data: dict) -> AiReminderSenseRequest:

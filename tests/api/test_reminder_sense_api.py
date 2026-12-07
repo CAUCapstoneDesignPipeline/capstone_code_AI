@@ -343,7 +343,7 @@ def test_a_keyword_inside_another_keyword_is_accepted():
         assert post(c, body([a_pair(0, "스택"), a_pair(1, "스택 프레임"), a_pair(2, "호출 스택")])).status_code == 200
 
 
-CONTROLS = ["\t", "\x0b", "\x0c", "\x00", "\x1b", "\x1f", "\x85", "\u2028", "\u2029"]
+CONTROLS = ["\x08", "\x0b", "\x0c", "\x00", "\x1b", "\x1f", "\x85", "\u2028", "\u2029"]
 FIELDS = [("keyword",), ("current", "topicName"), ("current", "title"), ("current", "sentence"), ("earlier", "topicName"), ("earlier", "title"), ("earlier", "sentence")]
 
 
@@ -355,6 +355,14 @@ def test_line_separators_and_control_characters_in_any_text_are_400(path, char):
         r = post(c, with_field(1, path, f"앞{char}뒤"))
     assert r.status_code == 400 and code(r) == "VALIDATION_FAILED" and not client.calls
     assert r.json()["error"]["details"] == [{"field": "pairs.1." + ".".join(path), "reason": "invalid"}]
+
+
+@pytest.mark.parametrize("path", FIELDS)
+def test_a_tab_in_any_text_is_accepted_and_sent_as_it_is(path):
+    client = FakeSense()
+    with TestClient(make(client)) as c:
+        assert post(c, with_field(1, path, "앞\t뒤")).status_code == 200
+    assert "앞\t뒤" in client.calls[0][1]
 
 
 def test_a_straight_double_quote_in_a_keyword_is_400_but_curly_quotes_and_quotes_in_sentences_are_accepted():
