@@ -566,3 +566,34 @@ def test_llm_edge_check_with_heading_path():
         assert "근거 (위치: 지식 🧠): **재시도**는 중복을 만든다." in user and "제목 경로" in system
         post(c, "/verifications/edges", base("edges-llm-1", policy=POLICY, edges=[EDGE], generationProvenance=[STAMP]))
         assert "위치:" not in fake.calls[1][1]                               # edges-llm-1 은 그대로
+
+
+@pytest.mark.parametrize("out, overall", [(judged(), "pass"), (judged(novel=False), "fail")])
+def test_hybrid3_judges_rule_less_conclusion_on_content(out, overall):
+    """explanation-hybrid-3: 합성 규칙이 없는 경로도 결론을 가설로 묶지 않고 LLM 판정(뒷받침·구체성·새로움)으로 정한다.
+    hybrid-2 는 같은 설명을 규칙이 없다는 이유로 uncertain 에 둔다."""
+    path, policy = dict(PATH, proposedTypeCode=None), dict(POLICY, compositionRules=[])
+    c, _ = judge_client(WITH_CONTEXT, out)
+    with c:
+        r = post(c, "/explanations", with_context("explain-llm-8", path=path, policy=policy))
+        assert r.status_code == 200, r.text
+        verify = lambda prof: post(c, "/verifications/explanations", with_context(
+            prof, path=path, policy=policy, explanation=r.json()["explanation"],
+            generationProvenance=provenance(r.json()["meta"]))).json()
+        old, new = verify("explanation-hybrid-2"), verify("explanation-hybrid-3")
+        assert old["overall"] in ("uncertain", "fail") and any(g["stepOrder"] is None for g in old["gaps"])
+        assert new["overall"] == overall and not new["gaps"], new
+        assert new["meta"]["profileVersion"] == "explanation-hybrid-3"
+        if overall == "pass":
+            assert old["overall"] == "uncertain"
+
+
+def test_det3_still_holds_rule_less_conclusion(client):
+    """규칙을 비워도 되는 것은 LLM 판정이 있는 hybrid-3 뿐이다. 결정적 검사는 내용을 보지 못하므로 가설로 둔다."""
+    from app.services.reasoning import REASONING_PROFILES
+    assert REASONING_PROFILES["explanation-hybrid-3"].rule_optional
+    assert not REASONING_PROFILES["explanation-det-3"].rule_optional
+    path, policy = dict(PATH, proposedTypeCode=None), dict(POLICY, compositionRules=[])
+    v = post(client, "/verifications/explanations", base("explanation-det-3", path=path, policy=policy,
+                                                          explanation=EXPLANATION, generationProvenance=[STAMP]))
+    assert v.json()["overall"] == "uncertain"

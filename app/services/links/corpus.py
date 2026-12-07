@@ -207,19 +207,46 @@ class DiskEntryMemo(EntryMemo):
 
 
 def build_corpus(texts: dict[str, str], extractor: ConceptExtractor, select, policy_types, limits,
-                 version: str = "", lock=None, typer=None, memo: "EntryMemo | None" = None) -> Corpus:
+                 version: str = "", lock=None, typer=None, memo: "EntryMemo | None" = None,
+                 deadline: float | None = None, order: list[str] | None = None, workers: int = 6) -> Corpus:
     """lock: 형태소 분석기를 같이 쓰는 다른 요청과 나눌 잠금. 노트마다 잡고 놓아서 그 사이 요청이 끼어들 수 있다.
-    memo: 노트 항목 재사용 (원문·policy·방법 버전·관계 모델이 같으면 결과도 같으므로 다시 만들지 않는다)."""
+    memo: 노트 항목 재사용 (원문·policy·방법 버전·관계 모델이 같으면 결과도 같으므로 다시 만들지 않는다).
+
+    typer 가 있으면 세 번에 나눈다. LLM 호출은 잠금 밖에서, 여러 노트의 쌍을 한꺼번에 동시에 보낸다.
+      1. 캐시만 읽어 색인을 만들고, 캐시에 없는 쌍을 모은다 (잠금 안, LLM 없음)
+      2. 모은 쌍을 order 순서(분석하는 노트 먼저)로 prefetch 한다. deadline 이 지나면 새 묶음을 보내지 않는다
+      3. 쌍이 남았던 노트만 캐시로 다시 만든다. 그래도 판정 못 한 쌍이 있으면 그 노트는 규칙·구조 관계만 쓰고 memo 에 두지 않는다"""
     notes, df = {}, Counter()
     sig = json.dumps([version, sorted(policy_types), typer.model if typer else None], ensure_ascii=False)
+    keys = {n: (n, hashlib.sha256(texts[n].encode()).hexdigest(), sig) for n in texts}
+
+    def make(note_id, t):
+        with lock or nullcontext():
+            return build_entry(note_id, texts[note_id], extractor, select, policy_types, limits, t)
+
+    cold: dict[str, list] = {}
     for note_id in sorted(texts):
-        key = (note_id, hashlib.sha256(texts[note_id].encode()).hexdigest(), sig)
-        entry = memo.get(key) if memo is not None else None
+        entry = memo.get(keys[note_id]) if memo is not None else None
         if entry is None:
-            with lock or nullcontext():
-                entry = build_entry(note_id, texts[note_id], extractor, select, policy_types, limits, typer)
-            if memo is not None:
-                memo.put(key, entry)
+            if typer is None or not hasattr(typer, "cached_view"):
+                entry = make(note_id, typer)
+            else:
+                view = typer.cached_view()
+                entry = make(note_id, view)
+                if view.missed:
+                    cold[note_id] = view.missed
+            if memo is not None and note_id not in cold:
+                memo.put(keys[note_id], entry)
         notes[note_id] = entry
+    if cold:
+        first = [n for n in (order or []) if n in cold]
+        queue = first + [n for n in sorted(cold) if n not in first]
+        typer.prefetch([it for n in queue for it in cold[n]], policy_types, deadline=deadline, workers=workers)
+        for note_id in cold:
+            view = typer.cached_view()
+            notes[note_id] = make(note_id, view)
+            if memo is not None and not view.missed:
+                memo.put(keys[note_id], notes[note_id])
+    for entry in notes.values():
         df.update(_all_ids(entry))
     return Corpus(notes, df, version)

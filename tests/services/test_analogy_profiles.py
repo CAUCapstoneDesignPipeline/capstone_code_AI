@@ -79,7 +79,7 @@ def test_the_profile_table_stays_in_the_shape_the_deploy_tool_reads():
     """BE 의 자동 배포가 이 파일을 구문 트리로 읽는다. 읽지 못하면 AI 배포가 멈춘다."""
     table = parse_table(APP / "services/reasoning/__init__.py", "REASONING_PROFILES", "ReasoningProfile")
     assert set(IDS) <= set(table) and set(EXISTING) <= set(table) and set(table) == set(REASONING_PROFILES)
-    assert [f.name for f in dataclasses.fields(ReasoningProfile)] == ["id", "operation", "model", "prompt", "files", "requires", "context_evidence"]
+    assert [f.name for f in dataclasses.fields(ReasoningProfile)] == ["id", "operation", "model", "prompt", "files", "requires", "context_evidence", "rule_optional"]
     for pid, row in table.items():
         p = REASONING_PROFILES[pid]
         assert (row["operation"], row["model"], row["prompt"], tuple(row["files"]), tuple(row.get("requires", ()))) == (p.operation, p.model, p.prompt, p.files, p.requires)
