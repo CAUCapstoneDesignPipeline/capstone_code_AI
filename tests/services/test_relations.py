@@ -150,3 +150,32 @@ def test_typer_caches_refusal_as_no_relation(tmp_path):
     pt = [("used_for", "용도", "x")]
     assert typer.type_pairs(items, pt) == {} and typer.type_pairs(items, pt) == {}
     assert Refusing.calls == 1                                   # 두 번째는 캐시에서
+
+
+ITEMS3 = [PairItem(f"p{i}", f"문장 {i}: 지수 백오프 그리고 재시도 정책.", "지수 백오프", "재시도 정책") for i in range(3)]
+
+
+def test_typer_sends_chunks_together_and_caches_each(tmp_path):
+    llm = FakeLLM()
+    typer = RelationTyper(llm, tmp_path, chunk_size=1, workers=3)
+    assert set(typer.type_pairs(ITEMS3, POLICY)) == {"p0", "p1", "p2"} and len(llm.calls) == 3
+    view = typer.cached_view()
+    assert set(view.type_pairs(ITEMS3, POLICY)) == {"p0", "p1", "p2"} and view.missed == []
+
+
+def test_cached_view_never_calls_the_model(tmp_path):
+    llm = FakeLLM()
+    view = RelationTyper(llm, tmp_path).cached_view()
+    assert view.type_pairs(ITEMS3, POLICY) == {} and [it.item_id for it in view.missed] == ["p0", "p1", "p2"]
+    assert llm.calls == [] and view.model == "fake-model"
+
+
+def test_prefetch_stops_at_deadline_and_on_errors(tmp_path):
+    import time
+    llm = FakeLLM()
+    typer = RelationTyper(llm, tmp_path, chunk_size=1)
+    assert typer.prefetch(ITEMS3, POLICY, deadline=time.monotonic() - 1) == 0 and llm.calls == []   # 마감이 지남
+    broken = RelationTyper(FakeLLM(error=TyperError("timeout", "x")), tmp_path, chunk_size=1, workers=1)
+    assert broken.prefetch(ITEMS3, POLICY) == 0                         # 오류는 올리지 않고 멈춘다 (규칙 관계만 쓴다)
+    assert typer.prefetch(ITEMS3 + ITEMS3, POLICY) == 3 and len(llm.calls) == 3   # 같은 쌍은 한 번
+    assert typer.prefetch(ITEMS3, POLICY) == 0                          # 이미 캐시에 있다

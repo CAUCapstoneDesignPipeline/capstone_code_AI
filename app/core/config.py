@@ -12,6 +12,9 @@
   AI_RELATION_LLM_PROVIDER / AI_RELATION_LLM_MODEL   관계 판정에만 다른 제공자·모델을 쓸 때
   인증은 각 회사 SDK 표준 변수: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY (또는 GOOGLE_API_KEY)
   AI_RELATION_CACHE       LLM 판정 캐시 폴더 (기본 data/private/cache/relations)
+  AI_LINKS_TYPING_SECONDS links-hybrid-1 한 요청이 캐시에 없는 관계를 LLM 으로 판정하는 시간 (기본 60초). 지나면 새 묶음을 보내지 않고
+                          남은 쌍은 그 요청에서 규칙 관계만 쓴다 (판정한 쌍은 캐시에 남아 다음 요청이 쓴다)
+  AI_LINKS_TYPING_WORKERS links-hybrid-1 이 동시에 보내는 관계 판정 묶음 수 (기본 6)
   AI_EXPLAIN_LLM          1 이면 설명 생성 LLM 을 켠다 (기본 1). 지식 제안(explain-llm-8)은 LLM 으로만 하므로 끄면 /explanations 는 503
   AI_EXPLAIN_LLM_PROVIDER / AI_EXPLAIN_LLM_MODEL / AI_EXPLAIN_LLM_EFFORT
                           설명 생성에만 다른 제공자·모델·effort. 제공자가 정해지지 않았고 ANTHROPIC_API_KEY 가 있으면
@@ -147,6 +150,8 @@ class Settings:
     max_inflight: int = 8
     relation_llm: bool = False
     relation_cache: Path | None = Path("data/private/cache/relations")
+    links_typing_seconds: float = 60.0         # AI_LINKS_TYPING_SECONDS: note-links 한 요청의 관계 LLM 판정 시간
+    links_typing_workers: int = 6              # AI_LINKS_TYPING_WORKERS: 동시에 보내는 관계 판정 묶음 수
     explain_llm: bool = False
     chat_llm: bool = False
     external_llm: bool = False
@@ -173,6 +178,8 @@ class Settings:
             max_inflight=int(env("AI_MAX_INFLIGHT", "8")),
             relation_llm=env("AI_RELATION_LLM", "0") == "1",
             relation_cache=Path(env("AI_RELATION_CACHE", "data/private/cache/relations")),
+            links_typing_seconds=max(0.0, float(env("AI_LINKS_TYPING_SECONDS", "60"))),
+            links_typing_workers=max(1, int(env("AI_LINKS_TYPING_WORKERS", "6"))),
             explain_llm=env("AI_EXPLAIN_LLM", "1") == "1",
             chat_llm=env("AI_CHAT_LLM", "0") == "1",
             external_llm=env("AI_EXTERNAL_LLM", "0") == "1",

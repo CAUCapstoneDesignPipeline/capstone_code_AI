@@ -290,7 +290,7 @@ async def verify_explanations(request: Request):
 
     def check():
         det = verify(a, b, c, s1, s2, req.path.proposedTypeCode, rules.get((s1.code, s2.code)), claims, quote, bodies,
-                     context_ids)
+                     context_ids, rule_optional=profile.rule_optional and judge is not None)
         if judge is None:
             return det, "local", None
         note_of = {e.evidenceId: e.noteId.lower() for e in ev.values()}

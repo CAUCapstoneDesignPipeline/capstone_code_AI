@@ -302,11 +302,12 @@ BE 가 할 일 (참조 구현 `app/client.py` `reconcile_cards`, 시험 `tests/s
 | verifyEdgeEntailment | `edges-llm-1` | LLM 이 근거 원문만 읽고 entailed / contradicted / unknown. 관계 판정과 다른 프롬프트 (독립 검증). 간선마다 정확히 하나 아니면 502. 캐시 |
 | verifyEdgeEntailment | `edges-det-1` | 두 개념이 근거에 나오는가 + 유형별 단서 말 + 부정 표현. 단서 말 없이 쓰인 관계(LLM 이 찾은 관계)는 대부분 unknown |
 | generateExplanation | `explain-llm-8` | 항상 LLM(기본 `claude-opus-5-5`, effort medium)이 전제·보조 전제(문맥 근거)·조건·결론(새 지식)을 쓴다. 결론은 A–C 관계와 그것을 A 에 적용한 결과 2~4 문장, 근거보다 넓게 말하지 않는다. 문체는 해요체(~에요/~예요), 용어 쓰는 방식은 트리거 노트(context.noteId)를 따른다. 경로·근거·합성 규칙은 입력으로 고정. 인용은 요청 근거 중에서만 고르게 구조화 출력 enum 으로 묶고, 응답은 코드가 §3.9 로 다시 검사한다 (어기면 502, 자동 재시도·모델 fallback 없음). 같은 입력은 캐시 |
-| verifyExplanation | **`explanation-hybrid-2`** (권장) | `explanation-det-3` + LLM(검증 LLM, effort low)이 주장마다 인용 근거가 뒷받침하는지(supported → pass, partial → uncertain, unsupported·contradicted → fail), 결론이 구체적인지·새로운지 본다. 구체적이지 않거나 한 노트 내용의 바꿔쓰기면 결론 fail. 생성기와 prompt 가 달라 독립. 주장마다 정확히 하나 아니면 502. 캐시 |
+| verifyExplanation | **`explanation-hybrid-3`** (권장) | `explanation-hybrid-2` 와 같은 LLM 판정이지만 합성 규칙이 없는 경로의 결론을 규칙 때문에 가설(uncertain)로 두지 않는다. 결론이 두 전제의 근거를 잇고 LLM 이 뒷받침·구체성·새로움을 통과시키면 pass, gap 없음. 합성 규칙은 결론의 관계 유형(A→C)을 정할 뿐이다. 규칙이 없는 대비·조건 경로에 좋은 제안이 많았다 ([측정](../experiments/llm_only/README.md)). BE 는 이 profile 을 쓰면 `proposedTypeCode` 가 없는 경로도 설명·검증하고, 통과하면 결론으로 보여 준다 (관계 유형 없이) |
+| verifyExplanation | `explanation-hybrid-2` | `explanation-det-3` + LLM(검증 LLM, effort low)이 주장마다 인용 근거가 뒷받침하는지(supported → pass, partial → uncertain, unsupported·contradicted → fail), 결론이 구체적인지·새로운지 본다. 구체적이지 않거나 한 노트 내용의 바꿔쓰기면 결론 fail. 생성기와 prompt 가 달라 독립. 주장마다 정확히 하나 아니면 502. 캐시 |
 | verifyExplanation | `explanation-det-3` | `explanation-det-2` + 문맥 근거만 인용하는 보조 전제를 받는다 (주장과 인용 원문이 같은 경로 개념을 말하면 통과) |
 | verifyExplanation | `explanation-det-2` | 주장마다 인용이 어느 단계 근거인지, 두 개념이 원문에 나오는지, 결론이 두 전제를 잇는지, 합성 규칙이 있는지. 단계 근거가 아닌 인용은 경로 밖 근거로 본다 |
 | findExternalKnowledge (제안) | `external-knowledge-llm-1` | LLM 이 웹 검색을 한 번 하고 출처 `{url, summary}` 를 내면 코드가 검색 결과에 없는 URL·안전하지 않은 URL·중복·300자 넘는 요약을 버리고, 별도 판정(검증 LLM, 제목·URL 만)이 yes·partly·no 를 정해 no 를 뺀다. 응답을 저장하지 않는다. **기본 꺼짐** (`AI_EXTERNAL_LLM`) ([설명](external-knowledge.md)) |
-| findNoteLinks (제안) | **`links-hybrid-1`** (권장) | 3장 + 관계를 LLM 으로 보탠다 (`extract-hybrid-2` 의 관계와 같다) |
+| findNoteLinks (제안) | **`links-hybrid-1`** (권장) | 3장 + 관계를 LLM 으로 보탠다 (`extract-hybrid-2` 의 관계와 같다). 판정은 노트 문장 단위로 캐시되므로 `/extract` 를 `extract-hybrid-*` 로 부르면 노트를 분석할 때 그 노트의 관계가 한 번 판정되고 이후 `/note-links` 는 캐시를 읽는다. 캐시에 없는 쌍은 분석하는 노트 먼저 묶음 6개씩 동시에 판정하고, `AI_LINKS_TYPING_SECONDS`(기본 60초)가 지나면 새 묶음을 보내지 않는다. 그 요청에서 판정하지 못한 쌍은 규칙 관계만 쓴다 (504 를 내지 않는다) |
 | findNoteLinks (제안) | `links-det-1` | 3장. 규칙·구조 관계만 써서 경로가 거의 없다 |
 | extractFacts (제안) | `facts-llm-3` | 4장. LLM(사실 LLM, 기본 effort medium)이 노트에 쓰인 계산용 사실과 원문 구절을 고른다. quote 가 원문에 그대로 없거나 key 모양이 아니면 버림. 이미 쓰인 key 를 받아 맞춘다. 거절이면 사실 없음. 알고리즘·자료 구조·비용을 말하는 낱말이 하나도 없는 노트는 LLM 을 부르지 않고 사실 없음 (`CALC_TERMS`). 노트 원문·knownSubjects 로 캐시 |
 | convertPageImage (제안) | `conversion-handwriting-llm-1` | 쪽 이미지 한 장을 멀티모달 LLM 에 한 번 보내 그 쪽의 Markdown 과 읽지 못한 곳(`[읽지 못함]`)을 받는다. 모델은 `AI_CONVERSION_HANDWRITING_LLM_*`, 지시문은 `handwriting-2`. 응답의 `engineRevision` 은 길·모델·추론량·지시문 판이 바뀌면 달라진다. **기본 꺼짐**(`AI_CONVERSION_LLM`). 이미지는 저장하지 않는다. [평가](eval/handwriting-conversion.md) |
@@ -314,7 +315,7 @@ BE 가 할 일 (참조 구현 `app/client.py` `reconcile_cards`, 시험 `tests/s
 | deriveConclusions (제안) | `derive-rules-1` | 4장 R1·R2 규칙만 (결정적, LLM 없음) |
 | deriveConclusions (제안) | **`derive-sound-1`** (권장) | `derive-rules-1` + 규칙을 통과한 결론을 LLM(soundness LLM, effort medium)이 판정. 사실 추출과 prompt 가 달라 독립 |
 
-`explain-llm-8`, `edges-llm-*`, `explanation-hybrid-2`, `merge-hybrid-1`, `links-hybrid-1`·`extract-hybrid-*` 의 관계 판정이 LLM 이고 나머지는 결정적이다.
+`explain-llm-8`, `edges-llm-*`, `explanation-hybrid-2`·`explanation-hybrid-3`, `merge-hybrid-1`, `links-hybrid-1`·`extract-hybrid-*` 의 관계 판정이 LLM 이고 나머지는 결정적이다.
 Anthropic 호출은 역할마다 고정인 system prompt 를 캐시한다 (같은 역할의 요청이 5분 안에 이어지면 system 을 캐시에서 읽는다).
 새 지식(설명)은 해요체, 판정 이유(reason)는 ~습니다체다. LLM 검증 profile 은 생성 profile 과 prompt 가 달라 계약 §5 독립성을 지킨다.
 

@@ -43,10 +43,11 @@ class CheckResult:
 
 def verify(a: str, b: str, c: str, s1: Step, s2: Step, proposed: str | None, rule_result: str | None,
            claims: list[ClaimOut], evidence_quote: dict[str, str], documents: list[str] = (),
-           context_ids: frozenset[str] | None = None) -> CheckResult:
+           context_ids: frozenset[str] | None = None, rule_optional: bool = False) -> CheckResult:
     """claims 의 evidenceId 는 요청 evidence 안에 있다고 이미 확인했다 (없으면 422).
     documents: 요청 문서 원문. 문서가 괄호로 같은 것이라 적은 표기(스레드(thread))도 그 개념을 말한 것으로 본다.
-    context_ids: 문맥 근거 (det-3). None 이면 det-2 그대로: 단계 근거가 아닌 인용은 경로 밖 근거다."""
+    context_ids: 문맥 근거 (det-3). None 이면 det-2 그대로: 단계 근거가 아닌 인용은 경로 밖 근거다.
+    rule_optional: 합성 규칙이 없는 경로(proposed 가 None)의 결론을 pass 로 둔다 (hybrid-3. 내용은 LLM 판정이 본다)."""
     memo: dict = {}
 
     def mentions(text, label):
@@ -113,6 +114,9 @@ def verify(a: str, b: str, c: str, s1: Step, s2: Step, proposed: str | None, rul
             res.verdicts.append((cl.ref, "fail", "결론이 두 전제의 근거를 모두 잇지 않습니다.", cl.evidence_ids))
         elif not (mentions(cl.text, a) and mentions(cl.text, c)):
             res.verdicts.append((cl.ref, "fail", f"결론이 시작 개념 '{a}'과(와) 끝 개념 '{c}'을(를) 함께 말하지 않습니다.",
+                                 cl.evidence_ids))
+        elif proposed is None and rule_optional:
+            res.verdicts.append((cl.ref, "pass", "결론이 두 전제의 근거를 잇습니다. 합성 규칙이 없어 관계 유형은 정하지 않습니다.",
                                  cl.evidence_ids))
         elif proposed is None or rule_result is None:
             res.verdicts.append((cl.ref, "uncertain", "합성 규칙이 없어 결론은 가설입니다.", cl.evidence_ids))
