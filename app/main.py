@@ -16,6 +16,7 @@
   POST /internal/v1/analogy/mappings             generateAnalogyMapping — 문단 쌍 → 대응 카드
   POST /internal/v1/verifications/analogies      verifyAnalogyMapping — 카드를 다른 모델이 판정
   POST /internal/v1/conversions/pages           convertPageImage — 쪽 이미지 한 장 → Markdown과 읽지 못한 곳 (쪽 이미지 변환, 기본 꺼짐)
+  POST /internal/v1/reminder/sense-decisions    decideReminderSenses — 알림 후보 쌍마다 같은 개념·설명 확률 (OpenAI Decisions, 기본 꺼짐)
   GET  /internal/v1/health/live    getAiLiveness
   GET  /internal/v1/health/ready   getAiReadiness
 
@@ -35,6 +36,7 @@ from app.api.v1 import chat as chat_api
 from app.api.v1 import conversion as conversion_api
 from app.api.v1 import external as external_api
 from app.api.v1 import pipeline as pipeline_api
+from app.api.v1 import reminder as reminder_api
 from app.api.v1 import derive, embeddings, extract, health, links, reasoning
 from app.api.v1.deps import UUID_RE
 from app.core.config import API_PREFIX, EMBEDDING_PROFILES, EXTRACT_PROFILE, EXTRACT_PROFILES, Settings
@@ -79,7 +81,7 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
                typer=None, embedders: dict | None = None, explainer=None, edge_judge=None,
                explanation_judge=None, merge_judge=None, concept_filter=None, fact_extractor=None,
                soundness_judge=None, chat=None, external_finder=None, student=None, concept_llm=None, student_judge=None, pair_relations=None,
-               analogy_llms: dict | None = None, conversion_llm=None) -> FastAPI:
+               analogy_llms: dict | None = None, conversion_llm=None, reminder_sense=None) -> FastAPI:
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -270,6 +272,13 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
                          st.conversion_handwriting.llm.config.effort)
             except Exception as e:      # conversion-handwriting-llm-1 만 준비되지 않은 상태로 둔다 (503)
                 log.error("쪽 변환 LLM 을 만들지 못했다: %s", e)
+        if settings.reminder_sense_llm and st.reminder_sense is None:
+            try:
+                from app.services.reminder.sense import judge_from_env
+                st.reminder_sense = judge_from_env()          # 키워드 추출의 Decisions 판정(decisions_judge)과 따로 만든다
+                log.info("알림 다른 뜻 판정 Decisions: %s", st.reminder_sense.model)
+            except Exception as e:      # reminder-sense-decisions-1 만 준비되지 않은 상태로 둔다 (503)
+                log.error("알림 다른 뜻 판정을 만들지 못했다: %s", e)
         for pid in settings.embedding_profiles:
             if pid in st.embedders:
                 continue
@@ -309,6 +318,8 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
     app.state.analogy_llm_slots = threading.BoundedSemaphore(max(1, settings.analogy_llm_max_concurrency))
     # 쪽 이미지 변환은 스위치(AI_CONVERSION_LLM)가 켜졌을 때만 준비된다. 꺼져 있으면 주입한 것도 쓰지 않는다 (profile 이 준비되지 않아 503)
     app.state.conversion_handwriting = PageConverter(conversion_llm) if settings.conversion_llm and conversion_llm is not None else None
+    # 알림 다른 뜻 판정은 스위치(AI_REMINDER_SENSE_LLM)가 켜졌을 때만 준비된다. 꺼져 있으면 주입한 것도 쓰지 않는다 (profile 이 준비되지 않아 503)
+    app.state.reminder_sense = reminder_sense if settings.reminder_sense_llm else None
     app.state.pipeline_override = None             # PUT /pipeline 로 정한 기본 (메모리에만)
     app.state.embedders = dict(embedders or {})
     app.state.inflight = asyncio.Semaphore(settings.max_inflight)
@@ -330,7 +341,7 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
         return response
 
     install_handlers(app)
-    for router in (extract.router, embeddings.router, reasoning.router, links.router, derive.router, chat_api.router, external_api.router, analogy_api.router, conversion_api.router, pipeline_api.router, health.router):
+    for router in (extract.router, embeddings.router, reasoning.router, links.router, derive.router, chat_api.router, external_api.router, analogy_api.router, conversion_api.router, reminder_api.router, pipeline_api.router, health.router):
         app.include_router(router, prefix=API_PREFIX)
     if settings.dev_ui:                 # 개발용 playground. 로컬 노트를 읽으므로 배포에서는 켜지 않는다
         from pathlib import Path

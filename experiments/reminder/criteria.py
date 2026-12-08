@@ -1,6 +1,6 @@
 """전에 배운 내용 알림: 노트 하나에서 표시할 키워드를 고르는 기준. 나중에 BE(Java)로 그대로 옮길 수 있게 규칙을 단순하고 결정적으로 쓴다.
 
-  marks(note, notes, config, dismissed=frozenset()) -> list[dict]
+  marks(note, notes, config, dismissed=frozenset(), trace=None, decisions=None) -> list[dict]
 
 BE 가 가진 것만 쓴다: 노트의 제목·본문·주제·작성 시각과 노트마다 추출된 개념(label, key, mentions 최대 20개). 점수(confidence)는 쓰지 않는다.
 이 모듈의 함수는 파일을 읽거나 쓰지 않는다. 맨 아래의 main 만 파일을 다룬다.
@@ -21,6 +21,12 @@ note 의 모양: {"id", "topic": 문자열|None, "when": 정수|None, "title", "
     topic_overlap = 두 주제가 함께 가진 key 수 / 두 주제 중 작은 쪽의 key 수 < min_topic_overlap 이면 뺀다 (어느 한쪽 주제가 없으면 보지 않는다).
     key_context = 과목마다 key 를 가진 노트들에 함께 나오는 key 의 합집합(N 쪽은 N 의 key, O 쪽은 O 의 key 를 더한다)끼리의
     교집합 크기 / 작은 쪽 크기 < min_key_context 이면 뺀다 (한쪽이 비면 0).
+ 3b. 판정을 입력으로 받는 경로 (decisions 를 주고 sense.decision.enabled 가 켜졌을 때만): 키워드마다 먼저 3a 의 sense 거르기(6번 기준)를 적용하지 않고 2~5 를 거쳐 7 의
+    가장 좋은 예전 노트를 구한다. 이 (지금 노트, key, 예전 노트, 지금 문장 글, 예전 문장 글) 쌍이 판정을 물은 쌍이다. 그 쌍에 쓸 수 있는 판정이 있으면
+    (쌍과 sense.decision.prompt_version 이 같고 두 확률이 모두 있다) 그 키워드는 판정만으로 정한다: 같은 개념 확률 >= min_sense 이고 설명 확률 >= min_explains 이면
+    그 쌍을 후보로 두고, 아니면 그 키워드는 표시하지 않는다 (다른 예전 노트로 넘어가지 않는다). 쌍은 두 문장의 글(앞뒤 공백 그대로)로 알아본다.
+    쓸 수 있는 판정이 없으면 (판정 없음, 한 질문만 답이 있음, 문장이 바뀜, prompt_version 이 다름) 그 키워드는 3a 를 적용한 지금의 계산 그대로다.
+    정렬과 상한(8)은 그대로다. decisions 가 없거나 비었거나 enabled 가 false 이면 이 경로는 없고 결과와 trace 는 3a 만 본 것과 같다.
  4. "설명한 노트"는 켜진 조건 가운데 하나라도 맞으면 통과한다: 제목에 key(title: off|equals|token|substring), O 본문의 heading_max_level 이하 제목줄 안의 언급,
     O 안에서 언급 수 상위 mention_top_k 개 key 이고 언급 수 >= min_mentions (동률은 key 오름차순), definition 이면 O 에 정의 꼴의 문장이 있음(5 의 제외 규칙을 거친 문장).
  5. 예전 문장: key 의 언급이 든 문장 가운데 (skip_headings 이면 제목줄 제외) (min_chars 미만 제외) (skip_patterns 에 걸린 문장 제외) 맨 앞,
@@ -39,8 +45,10 @@ note 의 모양: {"id", "topic": 문자열|None, "when": 정수|None, "title", "
     candidates() 는 상한으로 자르기 전의 정렬된 목록이고 marks() 는 그 앞 max_marks 개다.
 
 선택 인자 trace: 리스트를 주면 키워드가 빠진 이유를 사건으로 덧붙인다 ({"noteId", "key", "reason", ...}). 결과는 바뀌지 않는다. 이유:
-  dismissed, shape(detail), common_df, common_topics, same_topic·later·topic_overlap·key_context·not_explained·no_sentence·min_score(sourceId),
+  dismissed, shape(detail), common_df, common_topics, same_topic·later·topic_overlap·key_context·not_explained·no_sentence·min_score·decision(sourceId, 판정이 통과시키지 않아 그 키워드를 뺌),
   outranked(sourceId, by), skipped_sentence(sourceId, kind, definition), capped(rank.current 가 켜져 있으면 current 도). 고정 입력(parity)이 가려야 할 경우를 세는 데 쓴다.
+  3b 에서 쓸 수 있는 판정이 있는 키워드는 가장 좋은 쌍을 조용히(quiet) 고르므로, 판정이 통과시킨 키워드에는 예전 노트마다의 사건(3a 의 이유, outranked 등)이
+  남지 않고 판정이 거른 키워드에는 decision 하나만 남는다. 3a 만 본 trace 보다 사건이 적다 (결과는 같은 규칙 그대로다).
 
 timing.source 는 서버가 when 을 무엇으로 채우는지 적어 두는 값이다: "when"(기본, 노트의 when), "term"(최상위 주제의 수강 학기 순번), "created"(노트 작성 시각, 초).
 이 모듈은 값을 쓰지 않고 늘 노트의 when 을 견준다. 허용 값만 검사한다.
@@ -71,7 +79,8 @@ DEFAULTS = {
     "sentence": {"mode": "first", "skip_headings": False, "min_chars": 0, "skip_patterns": [],
                  "definition_patterns": [r"{K}\s*(은|는|이란|란)\s", r"{K}\s*[:：]"]},
     "score": {"min": 0, "cap": 5, "weights": {"title": 0.0, "heading": 0.0, "definition": 0.0, "mentions": 0.0, "bold": 0.0}},
-    "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0},
+    "sense": {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0,
+              "decision": {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.9, "min_explains": 0.9}},
     "rank": {"current": []},
 }
 TITLE_MODES = ("off", "equals", "token", "substring")
@@ -99,6 +108,13 @@ def resolve_config(config: dict) -> dict:
         raise ValueError("score.cap 은 양수다")
     if cfg["sense"]["max_df"] < 1:
         raise ValueError("sense.max_df 는 1 이상이다")
+    dec = cfg["sense"]["decision"]
+    if not isinstance(dec["enabled"], bool):
+        raise ValueError("sense.decision.enabled 는 true 나 false 다")
+    if not isinstance(dec["prompt_version"], str) or not dec["prompt_version"]:
+        raise ValueError("sense.decision.prompt_version 은 빈 글이 아니다")
+    if not _is_probability(dec["min_sense"]) or not _is_probability(dec["min_explains"]):
+        raise ValueError("sense.decision.min_sense, min_explains 는 0 이상 1 이하 수다")
     if cfg["timing"]["source"] not in TIMING_SOURCES:
         raise ValueError(f"timing.source 는 {TIMING_SOURCES} 중 하나다")
     cur = cfg["rank"]["current"]
@@ -265,6 +281,45 @@ def timing_of(n_when, o_when, window: int):
 
 def topics_differ(a, b) -> bool:
     return a != b
+
+
+# ---------------------------------------------------------------- 판정 입력
+
+class Decisions:
+    """후보 쌍마다의 판정 확률 (3b). pairs 의 키는 (지금 노트 id, key, 예전 노트 id, 지금 문장 글, 예전 문장 글, prompt_version)이고 값은 (같은 개념 확률, 설명 확률)이다.
+    확률은 0 이상 1 이하 수이거나 답이 없으면 None 이다. 문턱과 켜짐은 설정의 sense.decision 이 정한다 (여기에는 없다).
+    JSON 모양: {"pairs": [{"noteId", "key", "sourceNoteId", "currentSentence", "sourceSentence", "promptVersion", "sense", "explains", ...}]}
+    (pairs 의 다른 이름은 읽지 않는다. 사람이 읽는 설명을 넣어도 된다.)"""
+
+    def __init__(self):
+        self.pairs: dict[tuple, tuple] = {}
+
+    def __len__(self):
+        return len(self.pairs)
+
+    def add(self, note_id: str, key: str, source_id: str, current_text: str, source_text: str, prompt_version: str, sense, explains):
+        for v in (sense, explains):
+            if v is not None and not _is_probability(v):
+                raise ValueError("판정 확률은 0 이상 1 이하 수이거나 None 이다")
+        self.pairs[(note_id, key, source_id, current_text, source_text, prompt_version)] = (sense, explains)
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Decisions":
+        out = cls()
+        for p in data["pairs"]:
+            out.add(p["noteId"], p["key"], p["sourceNoteId"], p["currentSentence"], p["sourceSentence"], p["promptVersion"], p.get("sense"), p.get("explains"))
+        return out
+
+    def lookup(self, note_id: str, key: str, source_id: str, current_text, source_text: str, prompt_version: str):
+        """(같은 개념 확률, 설명 확률). 쓸 수 있는 판정이 없으면 None (쌍이 없다, prompt_version 이 다르다, 두 확률 가운데 하나라도 없다)."""
+        got = self.pairs.get((note_id, key, source_id, current_text, source_text, prompt_version))
+        if got is None or got[0] is None or got[1] is None:
+            return None
+        return got
+
+
+def _is_probability(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1
 
 
 # ---------------------------------------------------------------- 색인
@@ -534,11 +589,12 @@ def sentence_view(idx: NoteIndex, si: int) -> dict:
     return {"start": idx.u16.to16(s), "end": idx.u16.to16(e), "text": idx.body[s:e]}
 
 
-def marks(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) -> list[dict]:
+def marks(note: dict, notes, config: dict, dismissed=frozenset(), trace=None, decisions: Decisions | None = None) -> list[dict]:
     """note(지금 노트)에 붙일 표시. notes 는 전체 노트 목록 또는 Corpus. config 는 resolve_config 를 거치지 않은 것도 된다.
-    trace 가 리스트이면 키워드·예전 노트가 빠진 이유를 사건으로 덧붙인다 (모듈 설명 참고). 결과는 trace 에 따라 달라지지 않는다."""
+    trace 가 리스트이면 키워드·예전 노트가 빠진 이유를 사건으로 덧붙인다 (모듈 설명 참고). 결과는 trace 에 따라 달라지지 않는다.
+    decisions 를 주면 쌍마다 3b 로 거른다."""
     cfg = resolve_config(config)
-    found = _ranked(note, notes, cfg, dismissed, trace)
+    found = _ranked(note, notes, cfg, dismissed, trace, decisions)
     if trace is not None:
         for m in found[cfg["max_marks"]:]:
             extra = {"current": m["features"]["current"]} if cfg["rank"]["current"] else {}
@@ -546,12 +602,21 @@ def marks(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) ->
     return found[: cfg["max_marks"]]
 
 
-def candidates(note: dict, notes, config: dict, dismissed=frozenset(), trace=None) -> list[dict]:
+def candidates(note: dict, notes, config: dict, dismissed=frozenset(), trace=None, decisions: Decisions | None = None) -> list[dict]:
     """상한(max_marks)으로 자르기 전의 표시 후보를 정렬한 목록. marks() 는 이 목록의 앞 max_marks 개다."""
-    return _ranked(note, notes, resolve_config(config), dismissed, trace)
+    return _ranked(note, notes, resolve_config(config), dismissed, trace, decisions)
 
 
-def _ranked(note: dict, notes, cfg: dict, dismissed, trace) -> list[dict]:
+def _current_sentence(n_idx: NoteIndex, cur: list[dict]):
+    """지금 노트에서 그 키워드가 처음 나온 곳의 문장 (표시의 current.sentence). 언급이 없으면 None."""
+    if not cur:
+        return None
+    first = cur[0]
+    return (sentence_view(n_idx, first["sentence"]) if first["sentence"] is not None
+            else {"start": n_idx.u16.to16(first["start"]), "end": n_idx.u16.to16(first["end"]), "text": n_idx.body[first["start"]:first["end"]]})
+
+
+def _ranked(note: dict, notes, cfg: dict, dismissed, trace, decisions: Decisions | None = None) -> list[dict]:
     corpus = notes if isinstance(notes, Corpus) else Corpus(notes)
     deny = frozenset(norm(d) for d in cfg["shape"]["deny"])
     window = cfg["timing"]["window"]
@@ -565,6 +630,66 @@ def _ranked(note: dict, notes, cfg: dict, dismissed, trace) -> list[dict]:
     sense = cfg["sense"]
     sense_on = sense["min_shared"] > 0 or sense["min_topic_overlap"] > 0 or sense["min_key_context"] > 0
     n_keys = frozenset(c["key"] for c in note["concepts"] if corpus.df[c["key"]] <= sense["max_df"]) if sense_on else frozenset()
+    dec = sense["decision"]
+    decided = decisions is not None and dec["enabled"]
+
+    def pick_best(key, apply_sense, quiet=False):
+        """key 의 가장 좋은 예전 노트 (7). apply_sense 이면 3a 로 거른다. quiet 이면 trace 에 쓰지 않는다. 없으면 None."""
+        emit = (lambda *a, **k: None) if quiet else log
+        best = None
+        for o_id in corpus.holders.get(key, ()):
+            o = corpus.by_id[o_id]
+            if not topics_differ(note["topic"], o["topic"]):
+                emit(key, "same_topic", sourceId=o_id)
+                continue
+            tm = timing_of(note["when"], o["when"], window)
+            if tm is None:
+                emit(key, "later", sourceId=o_id)
+                continue
+            shared = overlap = kctx = None
+            if sense_on:
+                shared = shared_keys(corpus, n_keys, o_id, key, sense["max_df"])
+                overlap = corpus.topic_overlap(note["topic"], o["topic"], sense["max_df"])
+                if apply_sense:
+                    if shared < sense["min_shared"]:
+                        emit(key, "shared", sourceId=o_id)
+                        continue
+                    if overlap is not None and overlap < sense["min_topic_overlap"]:
+                        emit(key, "topic_overlap", sourceId=o_id)
+                        continue
+                kctx = key_context_similarity(corpus, key, note["topic"], n_keys, o_id, sense["max_df"])
+                if apply_sense and kctx < sense["min_key_context"]:
+                    emit(key, "key_context", sourceId=o_id)
+                    continue
+            o_idx, o_concept = corpus.index(o_id), corpus.concept[o_id][key]
+            if trace is not None and not quiet:
+                skipped = []
+                sentence_candidates(o_idx, o_concept, cfg, skipped)
+                pats = cfg["sentence"]["definition_patterns"]
+                for si, why in skipped:
+                    emit(key, "skipped_sentence", sourceId=o_id, kind=why, definition=is_definition(pats, key, o_idx.text(si)))
+            by = explained_by(corpus, o_id, key, cfg)
+            if not by:
+                emit(key, "not_explained", sourceId=o_id)
+                continue
+            picked = pick_sentence(o_idx, o_concept, key, cfg)
+            if picked is None:
+                emit(key, "no_sentence", sourceId=o_id)
+                continue
+            si, definition = picked
+            score = score_of(cfg, key, o_idx, o_concept, definition)
+            if score < cfg["score"]["min"]:
+                emit(key, "min_score", sourceId=o_id)
+                continue
+            order = (-score, -len(o_concept["mentions"]), o["when"] is None, o["when"] or 0, o_id)
+            if best is None or order < best[0]:
+                if best is not None:
+                    emit(key, "outranked", sourceId=best[1]["id"], by=_decided_by(order, best[0]))
+                best = (order, o, o_idx, si, tm, by, score, len(o_concept["mentions"]), definition, shared, overlap, kctx)
+            else:
+                emit(key, "outranked", sourceId=o_id, by=_decided_by(best[0], order))
+        return best
+
     found = []
     rank_names = cfg["rank"]["current"]
     for c in note["concepts"]:
@@ -580,67 +705,28 @@ def _ranked(note: dict, notes, cfg: dict, dismissed, trace) -> list[dict]:
         if why is not None:
             log(key, why)
             continue
-        best = None
-        for o_id in corpus.holders.get(key, ()):
-            o = corpus.by_id[o_id]
-            if not topics_differ(note["topic"], o["topic"]):
-                log(key, "same_topic", sourceId=o_id)
-                continue
-            tm = timing_of(note["when"], o["when"], window)
-            if tm is None:
-                log(key, "later", sourceId=o_id)
-                continue
-            shared = overlap = kctx = None
-            if sense_on:
-                shared = shared_keys(corpus, n_keys, o_id, key, sense["max_df"])
-                overlap = corpus.topic_overlap(note["topic"], o["topic"], sense["max_df"])
-                if shared < sense["min_shared"]:
-                    log(key, "shared", sourceId=o_id)
+        if decided:
+            cur_sentence = _current_sentence(n_idx, n_idx.occurrences(c))
+            cur_text = None if cur_sentence is None else cur_sentence["text"]
+            best = pick_best(key, False, True)                 # 6번 기준을 적용하지 않고 고른 가장 좋은 예전 노트: 판정을 물은 쌍
+            if best is not None:
+                got = decisions.lookup(n_id, key, best[1]["id"], cur_text, best[2].text(best[3]), dec["prompt_version"])
+                if got is not None and not (got[0] >= dec["min_sense"] and got[1] >= dec["min_explains"]):
+                    log(key, "decision", sourceId=best[1]["id"])
                     continue
-                if overlap is not None and overlap < sense["min_topic_overlap"]:
-                    log(key, "topic_overlap", sourceId=o_id)
-                    continue
-                kctx = key_context_similarity(corpus, key, note["topic"], n_keys, o_id, sense["max_df"])
-                if kctx < sense["min_key_context"]:
-                    log(key, "key_context", sourceId=o_id)
-                    continue
-            o_idx, o_concept = corpus.index(o_id), corpus.concept[o_id][key]
-            if trace is not None:
-                skipped = []
-                sentence_candidates(o_idx, o_concept, cfg, skipped)
-                pats = cfg["sentence"]["definition_patterns"]
-                for si, why in skipped:
-                    log(key, "skipped_sentence", sourceId=o_id, kind=why, definition=is_definition(pats, key, o_idx.text(si)))
-            by = explained_by(corpus, o_id, key, cfg)
-            if not by:
-                log(key, "not_explained", sourceId=o_id)
-                continue
-            picked = pick_sentence(o_idx, o_concept, key, cfg)
-            if picked is None:
-                log(key, "no_sentence", sourceId=o_id)
-                continue
-            si, definition = picked
-            score = score_of(cfg, key, o_idx, o_concept, definition)
-            if score < cfg["score"]["min"]:
-                log(key, "min_score", sourceId=o_id)
-                continue
-            order = (-score, -len(o_concept["mentions"]), o["when"] is None, o["when"] or 0, o_id)
-            if best is None or order < best[0]:
-                if best is not None:
-                    log(key, "outranked", sourceId=best[1]["id"], by=_decided_by(order, best[0]))
-                best = (order, o, o_idx, si, tm, by, score, len(o_concept["mentions"]), definition, shared, overlap, kctx)
+                if got is None:
+                    best = pick_best(key, sense_on)            # 쓸 수 있는 판정이 없으면 지금의 계산 그대로
             else:
-                log(key, "outranked", sourceId=o_id, by=_decided_by(best[0], order))
+                best = pick_best(key, sense_on)                # 예전 노트가 없어도 같은 계산을 해 trace 가 지금과 같다
+        else:
+            best = pick_best(key, sense_on)
         if best is None:
             continue
         _, o, o_idx, si, tm, by, score, n_men, definition, shared, overlap, kctx = best
         cur = n_idx.occurrences(c)
         if not cur:
             continue
-        first = cur[0]
-        cur_sentence = (sentence_view(n_idx, first["sentence"]) if first["sentence"] is not None
-                        else {"start": n_idx.u16.to16(first["start"]), "end": n_idx.u16.to16(first["end"]),
-                              "text": n_idx.body[first["start"]:first["end"]]})
+        cur_sentence = _current_sentence(n_idx, cur)
         m0 = sorted(c["mentions"], key=lambda m: (m["start"], m["end"]))[0]
         features = {"by": by, "df": corpus.df[key], "topics": corpus.topic_count[key], "tokens": len(key.split(" ")),
                     "script": script_of(key), "definition": definition}

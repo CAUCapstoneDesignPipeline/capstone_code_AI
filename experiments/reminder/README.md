@@ -66,6 +66,33 @@
 - 회차마다 대상 노트 수, 그 노트들의 표시 수, 중심으로 판정된 표시 수와 비율을 낸다. 세 모델이 모두 같은 답을 낸 비율과 토큰도 `summary.json` 에 있다.
 - `--runs` 의 `marks.json` 에 `candidates` 가 없으면(이 기능 전에 돌린 회차) 멈춘다. 같은 설정으로 `criteria` 를 다시 돌린다.
 
+## 다른 뜻 거르기 비교
+
+같은 낱말이 과목마다 다른 뜻으로 쓰이는 후보를 거르는 방법(6번 기준, 결정적 "같은 개념인가" 규칙, Decisions 질문)을 같은 후보로 견준다. `sense.py` 의 하위 명령 셋이고 설명은 파일 머리에 있다.
+
+1. 6번 기준을 끄고 상한 없이(`max_marks` 1000) 후보를 전부 낸 회차를 만든다: `criteria` 를 그런 설정으로 돌리고 `items`(`--sample` 을 후보 수 이상으로), `judge` 로 표시 판정 라벨을 붙인다.
+2. `sense rules --out OUT --run <회차>`: 후보마다 규칙 판정(엄격·느슨)을 `sense-rules.json` 에 쓴다. LLM 을 부르지 않는다.
+3. `sense decide --out OUT --run <회차> [--dry-run]`: 후보마다 Decisions 요청 하나를 보내 `sense-decisions.json` 을 쓴다. 모델은 `AI_DECISIONS_MODEL`, 없으면 운영 기본값이다. `--dry-run` 으로 요청 수를 먼저 본다.
+4. `sense evaluate --out OUT --run <회차> [--arm 'dec2(0.5,0.3)']`: 팔마다 거른 뒤 앞에서 5개의 양·정밀도·실패 이유·잘못 버린 수를 `sense-eval.json` 에 쓰고 표로 보인다.
+
+### 노트 단위 묶음 요청
+
+실험은 후보마다 요청을 하나씩 보냈다. 구현은 한 노트의 후보 쌍을 요청 하나에 넣으려 하므로 `sense_batch.py` 가 묶어도 확률이 같은지 잰다. 입력 글은 후보마다의 글을 빈 줄로 이은 것이고 질문은 후보마다 둘이다(질문 문구는 낱개와 같다). 요청 하나는 질문을 400개까지 받는다.
+
+1. `sense_batch decide --out OUT --run <회차> [--dry-run] [--workers 8]`: 노트마다 요청 하나를 보내 `sense-decisions-batch.json` 을 쓴다. 캐시는 낱개와 같은 폴더를 쓰고 키만 다르다.
+2. `sense_batch compare --out OUT --run <회차> [--arm 'dec2(0.3,0.3)'] [--all-arms]`: 같은 후보의 낱개 확률과 묶음 확률의 차이(분포, 문턱을 넘나든 후보)와 팔(rule6, 낱개, 묶음)의 표를 `sense-batch-eval.json` 에 쓰고 통과 기준을 본다. 모델을 다시 부르지 않는다.
+3. `sense_batch crosscheck --out OUT --run <회차>`: 묶음 판정으로 기준 모듈의 판정 경로를 돌려 묶음 팔과 노트마다 견준다(아래 절).
+4. `sense_batch limit --out OUT --questions 400 401`: 지어낸 글로 질문 수 한도를 확인한다.
+
+### 판정을 입력으로 받는 경로
+
+`criteria.marks(..., decisions=criteria.Decisions)` 는 후보 쌍마다 (같은 개념 확률, 설명 확률)을 받는다. 설정 `sense.decision`(`enabled`, `prompt_version`, `min_sense`, `min_explains`)이 켜졌을 때만 읽고, 기본과 `production.json` 은 꺼져 있다.
+키워드마다 먼저 6번 기준을 적용하지 않고 가장 좋은 예전 노트를 고른다(판정을 물은 쌍). 그 쌍에 쓸 수 있는 판정(같은 두 문장, 같은 `prompt_version`, 두 확률 모두 있음)이 있으면 그 키워드는 판정만으로 정한다: 두 확률이 문턱 이상(`>=`)이면 그 쌍을 두고, 아니면 표시하지 않는다(다른 예전 노트로 넘어가지 않는다). 쓸 수 있는 판정이 없으면(없음, 한 질문만 답이 있음, 문장이 바뀜, 다른 `prompt_version`) 그 키워드는 6번 기준을 적용한 지금의 계산 그대로다. 정렬과 상한은 그대로다.
+`decisions` 를 주지 않거나 비었거나 `enabled` 가 false 이면 결과와 trace 가 지금과 같다.
+
+BE 대조용 고정 입력은 `tests/experiments/fixtures/reminder/parity/` 의 `decisions.json`(지어낸 판정과 켠 `decision` 설정)과 `expected-decisions.json`(그 판정을 쓴 표시)이고, 형식은 `parity.py` 머리에 있다. `python -m experiments.reminder.parity --decisions` 로 대조하고 `--make-decisions` 로 다시 만든다.
+`sense_batch crosscheck --out OUT --run <회차>` 는 묶음 판정을 이 경로에 넣어 노트마다 보인 표시를 묶음 팔과 견준다. 판정이 전부 있는 자료에서는 같아야 한다.
+
 ## 키 설정
 
 LLM 을 부르는 `judge` 는 `experiments/env.py` 를 거쳐 키를 읽는다. 키 설정, 모델·추론량, 토큰 원장과 상한은 `experiments/analogy/README.md` 의 "키 설정"과 "토큰 원장과 상한" 절과 같다.
