@@ -316,7 +316,7 @@ def test_shipped_configs():
     cfg = C.resolve_config(r0)
     assert cfg["explained"] == {"title": "token", "heading_max_level": 0, "mention_top_k": 0, "min_mentions": 0, "definition": False}
     assert cfg["sense"] == {"max_df": 15, "min_shared": 0, "min_topic_overlap": 0.0, "min_key_context": 0.0,
-                            "decision": {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.3, "min_explains": 0.3}}   # 새 항목은 꺼진 기본값
+                            "decision": {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.9, "min_explains": 0.9}}   # 새 항목은 꺼진 기본값
     assert cfg["shape"]["hangul_single_min_chars"] == 0 and cfg["sentence"]["skip_patterns"] == []
     assert cfg["sentence"]["mode"] == "first" and cfg["sentence"]["skip_headings"] is False and cfg["sentence"]["min_chars"] == 0
     assert cfg["score"]["min"] == 0 and cfg["score"]["weights"]["title"] == 1.0 and cfg["timing"]["window"] == 0 and cfg["max_marks"] == 5

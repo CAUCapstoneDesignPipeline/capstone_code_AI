@@ -44,7 +44,7 @@ def usable(p):
 
 
 def passes(p):
-    return p["sense"] >= 0.3 and p["explains"] >= 0.3
+    return p["sense"] >= 0.9 and p["explains"] >= 0.9
 
 
 # ---------------------------------------------------------------- Decisions 값과 설정
@@ -72,9 +72,9 @@ def test_probabilities_must_be_numbers_between_zero_and_one(bad):
 
 
 def test_decision_config_defaults_and_validation():
-    assert C.resolve_config({})["sense"]["decision"] == {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.3, "min_explains": 0.3}
-    assert CONFIG["sense"]["decision"] == {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.3, "min_explains": 0.3}
-    assert DECISIONS["decision"] == {"enabled": True, "prompt_version": "reminder-sense-1", "min_sense": 0.3, "min_explains": 0.3}
+    assert C.resolve_config({})["sense"]["decision"] == {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.9, "min_explains": 0.9}
+    assert CONFIG["sense"]["decision"] == {"enabled": False, "prompt_version": "reminder-sense-1", "min_sense": 0.9, "min_explains": 0.9}
+    assert DECISIONS["decision"] == {"enabled": True, "prompt_version": "reminder-sense-1", "min_sense": 0.9, "min_explains": 0.9}
     assert ON["sense"]["decision"] == DECISIONS["decision"] and ON["sense"]["min_topic_overlap"] == CONFIG["sense"]["min_topic_overlap"]
     for bad in ({"enabled": "yes"}, {"prompt_version": ""}, {"prompt_version": 1}, {"nope": 1}):
         with pytest.raises(ValueError):
@@ -132,7 +132,7 @@ def test_fixture_is_current_and_regenerates_identically():
 def test_fixture_covers_the_cases_that_the_server_must_get_right():
     names = {p["scenario"] for p in DECISIONS["pairs"]}
     assert len(names) == 18 and {PAR.STALE, PAR.STALE_CURRENT, PAR.OTHER_FAILS, PAR.OTHER_ONLY, PAR.BEST_PASSES} <= names
-    assert {0.29, 0.3, 0.31} <= {p["sense"] for p in DECISIONS["pairs"]} | {p["explains"] for p in DECISIONS["pairs"]}
+    assert {0.89, 0.9, 0.91} <= {p["sense"] for p in DECISIONS["pairs"]} | {p["explains"] for p in DECISIONS["pairs"]}
     assert any(p["sense"] is None and p["explains"] is not None for p in DECISIONS["pairs"])
     assert any(p["explains"] is None and p["sense"] is not None for p in DECISIONS["pairs"])
     assert {p["promptVersion"] for p in DECISIONS["pairs"]} == {PAR.PROMPT_VERSION, PAR.OLD_PROMPT_VERSION}

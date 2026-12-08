@@ -125,26 +125,26 @@ DECISIONS = "decisions.json"
 EXPECTED_DECISIONS = "expected-decisions.json"
 PROMPT_VERSION = "reminder-sense-1"
 OLD_PROMPT_VERSION = "reminder-sense-0"
-DECISION_CONFIG = {"enabled": True, "prompt_version": PROMPT_VERSION, "min_sense": 0.3, "min_explains": 0.3}
+DECISION_CONFIG = {"enabled": True, "prompt_version": PROMPT_VERSION, "min_sense": 0.9, "min_explains": 0.9}
 # 가장 좋은 쌍(6번 기준을 적용하지 않고 고른 쌍)에 번갈아 매기는 지어낸 판정. 6번 기준을 통과하는 쌍(kept)과 거르는 쌍(rejected)을 따로 센다.
 # 칸은 (설명, 같은 개념 확률, 설명 확률[, promptVersion]). 확률 None 은 판정이 없다는 뜻(쌍을 쓰지 않음), "null" 은 그 질문만 답이 없다는 뜻이다.
 KEPT_SCENARIOS = (
-    ("통과 쌍, 판정도 통과", 0.9, 0.8),
-    ("통과 쌍, 같은 개념이 문턱 아래(0.29)라 판정이 거름", 0.29, 0.9),
-    ("통과 쌍, 설명이 문턱 아래(0.29)라 판정이 거름", 0.9, 0.29),
+    ("통과 쌍, 판정도 통과", 0.97, 0.95),
+    ("통과 쌍, 같은 개념이 문턱 아래(0.89)라 판정이 거름", 0.89, 0.97),
+    ("통과 쌍, 설명이 문턱 아래(0.89)라 판정이 거름", 0.97, 0.89),
     ("통과 쌍, 판정 없음이라 6번 기준을 따름", None, None),
-    ("통과 쌍, 문턱과 같은 값(0.3, 0.3)이라 통과", 0.3, 0.3),
+    ("통과 쌍, 문턱과 같은 값(0.9, 0.9)이라 통과", 0.9, 0.9),
     ("통과 쌍, 같은 개념만 답이 있어 판정이 없는 것으로 보고 6번 기준을 따름", 0.1, "null"),
-    ("통과 쌍, 문턱 바로 위(0.31, 0.31)라 통과", 0.31, 0.31),
-    ("통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름", 0.1, 0.9),
+    ("통과 쌍, 문턱 바로 위(0.91, 0.91)라 통과", 0.91, 0.91),
+    ("통과 쌍, 같은 개념이 낮아(0.1) 판정이 거름", 0.1, 0.97),
     ("통과 쌍, 설명만 답이 있어 판정이 없는 것으로 보고 6번 기준을 따름", "null", 0.1),
     ("통과 쌍, 둘 다 낮아(0.05, 0.05) 판정이 거름", 0.05, 0.05),
     ("통과 쌍, 다른 promptVersion의 판정(거르는 값)이라 없는 것으로 보고 6번 기준을 따름", 0.0, 0.0, OLD_PROMPT_VERSION),
 )
 REJECTED_SCENARIOS = (
-    ("6번 기준이 거른 쌍, 판정이 통과시킴", 0.9, 0.8),
-    ("6번 기준이 거른 쌍, 같은 개념만 답이 있어 판정이 없는 것으로 보고 6번 기준을 따름", 0.9, "null"),
-    ("6번 기준이 거른 쌍, 다른 promptVersion의 판정(통과하는 값)이라 없는 것으로 보고 6번 기준을 따름", 0.9, 0.8, OLD_PROMPT_VERSION),
+    ("6번 기준이 거른 쌍, 판정이 통과시킴", 0.97, 0.95),
+    ("6번 기준이 거른 쌍, 같은 개념만 답이 있어 판정이 없는 것으로 보고 6번 기준을 따름", 0.97, "null"),
+    ("6번 기준이 거른 쌍, 다른 promptVersion의 판정(통과하는 값)이라 없는 것으로 보고 6번 기준을 따름", 0.97, 0.95, OLD_PROMPT_VERSION),
 )
 STALE = "예전 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
 STALE_CURRENT = "지금 문장이 바뀐 뒤의 오래된 판정(쌍이 맞지 않아 판정 없음, 6번 기준을 따름)"
@@ -198,9 +198,9 @@ def make_decisions(directory: Path = DIR) -> dict:
     c = next((m for m in multi if m is not a and m is not b), None)
     if a is None or b is None or c is None:
         raise SystemExit("예전 노트가 둘 이상인 키워드가 모자라 판정 경우를 만들 수 없다")
-    add(a[0], OTHER_FAILS, 0.1, 0.9)
+    add(a[0], OTHER_FAILS, 0.1, 0.97)
     add(b[1], OTHER_ONLY, 0.0, 0.0)
-    add(c[0], BEST_PASSES, 0.9, 0.8)
+    add(c[0], BEST_PASSES, 0.97, 0.95)
     add(c[1], BEST_PASSES, 0.0, 0.0)
     special = {a[0], b[0], c[0]}
     kept = [p for p, ok in best if ok and p not in special]
