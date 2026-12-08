@@ -15,6 +15,9 @@ from pathlib import Path
 from manifest import canonical, digest, match, validate
 from release import atomic_json
 
+CONTAINER_CPUS = 3.5                      # 컨테이너 CPU 제한 (VM e2-standard-4 의 4 vCPU 에서 호스트 몫 0.5 를 남긴다)
+EMBED_THREADS = int(CONTAINER_CPUS)       # 임베딩 계산 스레드 수 (OMP_NUM_THREADS). 제한보다 많으면 CFS 제한에 걸려 오히려 느려져 정수 부분만 쓴다
+
 
 class HostDriver:
     def __init__(self, host, root=Path("/var/lib/capstone-ai"), revision=None, control=Path("/run/capstone-ai-control")):
@@ -108,7 +111,8 @@ class HostDriver:
             env = {"AI_SERVICE_TOKEN": secrets["serviceToken"], "AI_MAX_INFLIGHT": str(manifest.get("runtime", {}).get("maxInflight", 1)), "AI_DEV_UI": "0",
                    "AI_EMBEDDING_PROFILES": "embeddings-bge-m3-1", "AI_CONCEPT_IDF": "/run/ai/idf.json",
                    "HF_HOME": "/var/cache/ai/huggingface", "AI_DRAIN_FILE": "/run/ai/control/runtime-drain",
-                   "AI_LLM_TIMEOUT_SECONDS": str(manifest["provider"]["timeoutSeconds"])}
+                   "AI_LLM_TIMEOUT_SECONDS": str(manifest["provider"]["timeoutSeconds"]),
+                   "OMP_NUM_THREADS": str(EMBED_THREADS)}
             provider = manifest["provider"]["name"]
             env[{"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "google": "GEMINI_API_KEY"}[provider]] = secrets["providerKey"]
             for role, model in manifest["provider"]["models"].items():
@@ -123,7 +127,7 @@ class HostDriver:
                 "image": manifest["image"], "platform": "linux/amd64", "user": "10001:10001",
                 "read_only": True, "cap_drop": ["ALL"], "security_opt": ["no-new-privileges:true"],
                 "environment": {k: v.replace("$", "$$") for k, v in env.items()},
-                "ports": ["127.0.0.1:8000:8000"], "cpus": 1.5, "mem_limit": "10g", "pids_limit": 512,
+                "ports": ["127.0.0.1:8000:8000"], "cpus": CONTAINER_CPUS, "mem_limit": "10g", "pids_limit": 512,
                 "stop_grace_period": "180s", "restart": "no", "tmpfs": ["/tmp:size=512m,mode=1777"],
                 "volumes": [f"{target}/idf.json:/run/ai/idf.json:ro", f"{self.control}:/run/ai/control:ro",
                             f"{self.root}/model-cache:/var/cache/ai"],

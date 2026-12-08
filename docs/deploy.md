@@ -1,8 +1,8 @@
 # AI 서버 배포 (Docker)
 
-기존 AWS 구성은 [서버 아키텍처](../../capstone_docs/architecture/server-architecture.md)의 같은 EC2 host 별도 컨테이너 예시다. GCP 목표는 [GCP 계획](../../capstone_docs/development/gcp-infrastructure-plan.md)의 서울 private AI VM `e2-highmem-2`(2 vCPU·16 GiB)다. 두 환경의 네트워크·비밀 주입 방식을 혼용하지 않는다.
+기존 AWS 구성은 [서버 아키텍처](../../capstone_docs/architecture/server-architecture.md)의 같은 EC2 host 별도 컨테이너 예시다. GCP 목표는 [GCP 계획](../../capstone_docs/development/gcp-infrastructure-plan.md)의 서울 private AI VM `e2-standard-4`(4 vCPU·16 GiB)다. 두 환경의 네트워크·비밀 주입 방식을 혼용하지 않는다.
 
-GCP 운영 경로는 `deploy/gcp/host_driver.py`가 release별 Compose를 생성하고 host 설치·수동 workflow가 이를 실행한다. 이 경로에 CPU 1.5·메모리 10GiB·동시성 1을 적용했다. 아래 AWS 예시는 별도이며 실제 GCP 배포·모델 부하 인수는 아직 수행하지 않았다.
+GCP 운영 경로는 `deploy/gcp/host_driver.py`가 release별 Compose를 생성하고 host 설치·수동 workflow가 이를 실행한다. 이 경로에 CPU 3.5·메모리 10GiB·동시성 1을 적용하고, 임베딩 계산 스레드 수(`OMP_NUM_THREADS`)는 CPU 제한의 정수 부분인 3으로 넘긴다. 아래 AWS 예시는 별도이며 실제 GCP 배포·모델 부하 인수는 아직 수행하지 않았다.
 
 ## 운영 배포
 
@@ -27,7 +27,7 @@ docker build -t capstone-ai --build-arg SOURCE_REVISION=$(git rev-parse HEAD) .
 - 의존성은 `uv.lock` 그대로 설치한다 (`uv sync --frozen --no-dev`). Python 3.11, non-root(uid 10001), 약 690 MB (대부분 Kiwi 형태소 모델).
 - 이미지에 **넣지 않는 것**: `data/`(노트·IDF·캐시), `.env`·API 키, 개발용 playground(`app/dev`). `.dockerignore` 가 허용 목록이다.
 - 임베딩 모델(e5)을 쓰려면 `--build-arg UV_EXTRAS="--extra embeddings"` (torch 포함, 이미지가 커진다). 기본은 넣지 않는다.
-- 운영 이미지의 시작값은 uvicorn worker 1개·`AI_MAX_INFLIGHT=1`이다. 초과 요청은 429 `AI_BUSY`로 거부한다. GCP 호스트 도구는 release manifest의 선택 칸 `runtime.maxInflight`(1~8)을 이 값으로 넘기고, 칸이 없으면 1을 쓴다. BE는 분석 호출을 `capstone.ai.client.max-concurrent`개까지 동시에 보내고 챗봇 스트림은 따로 한 자리를 쓰므로, 이 값은 BE 동시 호출 수보다 하나 크게 둔다. 컨테이너 CPU 1.5개·메모리 10 GiB는 실행 옵션/Compose에서 지정하며 Dockerfile만으로 강제되지 않는다.
+- 운영 이미지의 시작값은 uvicorn worker 1개·`AI_MAX_INFLIGHT=1`이다. 초과 요청은 429 `AI_BUSY`로 거부한다. GCP 호스트 도구는 release manifest의 선택 칸 `runtime.maxInflight`(1~8)을 이 값으로 넘기고, 칸이 없으면 1을 쓴다. BE는 분석 호출을 `capstone.ai.client.max-concurrent`개까지 동시에 보내고 챗봇 스트림은 따로 한 자리를 쓰므로, 이 값은 BE 동시 호출 수보다 하나 크게 둔다. GCP 운영 컨테이너의 CPU 3.5개·메모리 10 GiB는 실행 옵션/Compose에서 지정하며 Dockerfile만으로 강제되지 않는다.
 - 로컬 개발은 `.env.example`의 동시성4와 코드의 미설정 기본8을 유지한다. 운영에서는 개발 환경 파일을 그대로 전달하지 않는다.
 - `HEALTHCHECK` 는 `/internal/v1/health/live` 를 서비스 토큰으로 부른다 (`deploy/healthcheck.py`).
 
@@ -120,7 +120,7 @@ volumes:
   ai-cache: {}
 ```
 
-GCP 운영 Compose는 별도 구현·검토가 필요하다. AR digest, loopback8000과 private TLS8443, Secret Manager의 승인된 숫자 version, metadata 차단·health·rollback을 연결해야 한다. 실제 배포 전 1.5 CPU/10 GiB 제한 아래 모델 적재·동시2요청·429·timeout·OOM을 측정한다. 제품 AI는 BE 통합 및 별도 활성화 인수 전까지 off를 유지한다. 이 문서의 명령은 이번 로컬 설정 작업에서 실행하지 않았다.
+GCP 운영 Compose는 별도 구현·검토가 필요하다. AR digest, loopback8000과 private TLS8443, Secret Manager의 승인된 숫자 version, metadata 차단·health·rollback을 연결해야 한다. 실제 배포 전 3.5 CPU/10 GiB 제한 아래 모델 적재·동시2요청·429·timeout·OOM을 측정한다. 제품 AI는 BE 통합 및 별도 활성화 인수 전까지 off를 유지한다. 이 문서의 명령은 이번 로컬 설정 작업에서 실행하지 않았다.
 
 배포 순서는 아키텍처 문서대로 **AI readiness 확인 → BE** 다. readiness 는 `GET /internal/v1/health/ready`
 (Bearer + `X-Request-Id`)가 200 이고 `profileVersions` 에 BE manifest 의 profile 이 모두 있으면 된다. readiness 는 LLM 을
@@ -265,6 +265,6 @@ Ops Agent 수신/알림을 포함한다. readiness는 provider를 호출하지 �
 - 이 배포는 private AI 서버 인수다. BE 기능 계약 승인이나 운영 사용자 대상 AI 공개를 대신하지 않는다.
 
 AI caller는 원격 develop commit `9039843f6736d94a0941580f31c60b37a4549880`의 reusable/tool에 고정했다.
-이 commit의 `host_driver.py`가 컨테이너 CPU 1.5·메모리 10 GiB·`AI_MAX_INFLIGHT=1`을 쓴다. 설치 tool SHA
+이 commit의 `host_driver.py`가 컨테이너 CPU 3.5·메모리 10 GiB·`AI_MAX_INFLIGHT=1`·`OMP_NUM_THREADS=3`을 쓴다. 설치 tool SHA
 (`/opt/capstone-ai/REVISION`), manifest `bootstrapRevision`, `GCP_AI_DEPLOY_TOOL_SHA`, WIF `job_workflow_ref`
 (Terraform `ai_deploy_workflow_sha`)도 같은 값으로 대조한 후 사용한다. Manifest는 별도의 `GCP_RELEASE_MANIFEST_SHA`에서 읽는다.
