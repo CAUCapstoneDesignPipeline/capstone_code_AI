@@ -107,7 +107,8 @@ def test_cache_is_reused_and_shares_the_directory_but_not_the_entries_of_single_
     assert len(other.calls) == 1
     files = list((tmp_path / "sense" / "cache").glob("*.json"))
     assert len(files) == 3 and all(re.fullmatch(r"[0-9a-f]{64}", f.stem) for f in files)
-    assert S.read_cache(files[0]) is not None or S.read_cache(files[1]) is not None         # 낱개 항목은 낱개 읽기로 읽힌다
+    (single,) = S.requests_of(marks, NOTES, "m-test").values()
+    assert [f for f in files if S.read_cache(f) is not None] == [S.cache_path(tmp_path, single["key"])]   # 낱개 항목만 낱개 읽기로 읽힌다 (glob 순서는 파일 시스템마다 다르다)
     assert B.read_batch_cache(S.cache_path(tmp_path, B.requests_of(marks, NOTES, "m-test")[0]["key"]), 2) is None   # 후보 수가 다르면 쓰지 않는다
 
 
