@@ -22,6 +22,7 @@ ERRORS: dict[str, tuple[int, bool, str]] = {
     "INVALID_MODEL_OUTPUT": (502, False, "모델 출력이 계약을 충족하지 않습니다."),
     "OUTPUT_LIMIT_EXCEEDED": (502, False, "모델 출력이 허용 크기를 넘었습니다."),
     "SERVICE_UNAVAILABLE": (503, True, "AI 서비스를 일시적으로 사용할 수 없습니다."),
+    "WEB_SEARCH_UNAVAILABLE": (503, False, "웹 검색을 쓸 수 없는 설정입니다."),     # 연결형 카드 만들기 (generateLinkCard)
     "MODEL_TIMEOUT": (504, True, "모델 처리 시간이 초과되었습니다."),
 }
 

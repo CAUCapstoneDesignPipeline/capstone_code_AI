@@ -75,7 +75,7 @@ class KnowledgeChecker:
         return self.llm.model
 
     def check(self, a: dict, b: dict, new_keyword: str, conclusion: str, external: list[dict]) -> dict:
-        """external: [{url, title, quote}] (코드 검사를 통과한 것). 반환: {ok, problems[str], warnings[str], external(뒷받침하는 것만), dropped, reason, flags, reach}."""
+        """external: [{url, title, quote}] (코드 검사를 통과한 것). 반환: {ok, problems[str], warnings[str], external(뒷받침하는 것만), supports(external 마다 yes|partly), dropped, reason, flags, reach}."""
         sources = [{"id": f"S{i}", "title": e.get("title", ""), "url": e["url"]} for i, e in enumerate(external, 1)]          # quote 는 주지 않는다 (위 설명)
         user = json.dumps({"A": self._side(a), "B": self._side(b), "newKeyword": new_keyword, "conclusion": conclusion, "sources": sources}, ensure_ascii=False)
         key = hashlib.sha256(json.dumps([self.llm.provider, self.llm.model, PROMPT_VERSION, user], ensure_ascii=False).encode()).hexdigest()
@@ -117,4 +117,6 @@ class KnowledgeChecker:
         dropped = [e for i, e in enumerate(external, 1) if support.get(f"S{i}") not in ("yes", "partly")]
         if not kept and external:
             problems.append("결론을 뒷받침하는 외부 출처가 없다")
-        return {"ok": not problems, "problems": problems, "warnings": warnings, "external": kept, "dropped": dropped, "reason": reason, "flags": flags, "reach": reach}
+        supports = [support[f"S{i}"] for i, e in enumerate(external, 1) if support.get(f"S{i}") in ("yes", "partly")]      # kept 와 같은 순서
+        return {"ok": not problems, "problems": problems, "warnings": warnings, "external": kept, "supports": supports, "dropped": dropped, "reason": reason,
+                "flags": flags, "reach": reach}

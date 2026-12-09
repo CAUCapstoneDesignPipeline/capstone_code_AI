@@ -103,14 +103,17 @@ class AnthropicLLM:
                          token_usage(getattr(usage, "input_tokens", None), getattr(usage, "output_tokens", None)))
 
     def complete_web(self, system: str, user: str, schema: dict, name: str, max_searches: int = 3,
-                     tool: str = WEB_SEARCH_TOOL, on_event=None, submit: str | None = None) -> WebResult:
+                     tool: str = WEB_SEARCH_TOOL, on_event=None, submit: str | None = None, resume: bool = True,
+                     timeout: float | None = None) -> WebResult:
         """웹 검색 도구를 쓰고 구조화 출력으로 답한다. 서버 도구가 한 턴에 끝나지 않으면(pause_turn) 이어서 받는다 (최대 4번).
         sources: 검색 결과에 실제로 나온 URL 들. 자동 재시도·모델 fallback 은 없다.
         on_event(dict): 진행 상황을 그때그때 알린다 — thinking · search_start · search(query) · search_results(results) · writing(chars) ·
         field(path, delta | value): 모델이 쓰는 JSON 의 문자열 값이 쓰이는 대로 (결론이 토큰마다 보이게), 값 하나가 끝나면 value.
         콜백이 예외를 던지면 스트림을 닫아 모델 호출을 멈춘다 (화면에서 중단했을 때 토큰을 더 쓰지 않으려고).
         submit: 결과를 구조화 출력 대신 이 이름의 클라이언트 도구 호출로 받는다 (input_schema = schema, eager_input_streaming). 웹 검색 뒤에 구조화 출력을 쓰면
-        결과 글이 끝에 한꺼번에 오지만 (실측: 모든 조각이 0.01초 안에), 도구 입력은 쓰이는 대로 온다 (결론 70조각이 3.5초에 걸쳐). 도구 입력은 코드가 엄격하게 다시 파싱한다."""
+        결과 글이 끝에 한꺼번에 오지만 (실측: 모든 조각이 0.01초 안에), 도구 입력은 쓰이는 대로 온다 (결론 70조각이 3.5초에 걸쳐). 도구 입력은 코드가 엄격하게 다시 파싱한다.
+        resume: False 이면 pause_turn 을 이어 보내지 않고 LLMError("invalid_output") 이다 (모델 요청을 한 번으로 묶는다: 연결형 카드 만들기).
+        timeout: 이 호출만의 SDK 제한 시간(초). 없으면 설정(config.timeout)이다."""
         import anthropic
 
         emit = on_event or (lambda e: None)
@@ -135,7 +138,8 @@ class AnthropicLLM:
                         system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
                         messages=messages,
                         tools=tools,
-                        output_config=output) as stream:
+                        output_config=output,
+                        **({"timeout": timeout} if timeout is not None else {})) as stream:
                     for ev in stream:
                         if ev.type == "content_block_start":
                             b = ev.content_block
@@ -191,6 +195,8 @@ class AnthropicLLM:
                     for r in b.content:
                         if getattr(r, "url", None):
                             sources.setdefault(r.url, getattr(r, "title", "") or "")
+            if response.stop_reason == "pause_turn" and not resume:
+                raise LLMError("invalid_output", "pause_turn")
             if response.stop_reason == "pause_turn":
                 messages = [*messages, {"role": "assistant", "content": response.content}]
                 continue
