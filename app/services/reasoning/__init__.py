@@ -27,7 +27,7 @@ def code_revision(*files: str) -> str:
 class ReasoningProfile:
     """불변 추론 profile. 검증 profile 은 생성 profile 과 model 또는 prompt 가 달라야 한다 (계약 §5)."""
     id: str
-    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting | reminder-sense | link-sentences | link-screen
+    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting | reminder-sense | link-sentences | link-screen | link-card
     model: str
     prompt: str
     files: tuple[str, ...]
@@ -131,4 +131,7 @@ REASONING_PROFILES = {p.id: p for p in (
                      ("link_sentences", "student", "extractor")),
     # 쌍 선별: 작은 LLM 이 쌍마다 라벨 다섯 가지 (prompt 는 links/pair_screen.py 의 PROMPT_VERSION)
     ReasoningProfile("link-screen-llm-1", "link-screen", "llm", "pairscreen-llm-1", ("links/pair_screen.py",), ("link_screen",)),
+    # 카드 만들기: 생성(웹 검색 한 번)·코드 검사·별도 모델 확인 (prompt 는 생성 지시문의 판, 확인의 판은 응답의 check 에 따로 온다).
+    # link_card 는 스위치가 켜졌고 웹 검색이 켜져 있고 생성 제공자가 anthropic 이고 확인 모델이 있을 때만 준비된다 (app/api/v1/link_cards.py prepare_state)
+    ReasoningProfile("link-card-llm-1", "link-card", "llm", "newknowledge-llm-4", ("links/generate.py", "links/check.py", "links/external.py"), ("link_card",)),
 )}

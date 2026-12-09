@@ -14,7 +14,8 @@
 프로세스 전체에서 동시에 나가는 LLM 호출은 AI_LINK_CARDS_LLM_MAX_CONCURRENCY 자리로 묶고, 자리를 기다리는 시간도 요청 시간 제한 안에서만 쓴다 (비슷한 개념의 Meter 와 같다).
 요청 수 자체는 다른 operation 과 같은 처리 자리(AI_MAX_INFLIGHT)를 쓴다.
 
-운영 앱에 붙이는 줄은 app/main.py 에 둔다: app.include_router(link_cards.router, prefix=API_PREFIX). 생성·확인 LLM 은 첫 요청 때 만들고(prepare_state) app.state 에 둔다.
+생성·확인 LLM 은 스위치가 켜져 있으면 시작할 때(app/main.py lifespan → prepare_state) 만들어 app.state 에 둔다. readiness 의 link-card-llm-1 은
+켜져 있고 웹 검색이 켜져 있고 생성 제공자가 anthropic 이고 확인 모델이 있을 때만 나온다 (app.state.link_card).
 노트 원문과 모델 요청·응답은 로그에 남기지 않는다.
 """
 
@@ -27,7 +28,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Request
 
-from app.core.errors import ERRORS, AiError
+from app.core.errors import AiError
 from app.schemas.external import ExternalKnowledgeItem
 from app.schemas.link_card import LinkCardCheckStamp, LinkCardRequest, LinkCardResponse, LinkCardUsage
 from app.services.links import check as check_service
@@ -35,7 +36,7 @@ from app.services.links import generate as generate_service
 from app.services.links.check import KnowledgeChecker
 from app.services.links.external import MAX_SUMMARY, MAX_TITLE, safe_url
 from app.services.llm import LLMError
-from app.services.reasoning import REASONING_PROFILES, ReasoningProfile, code_revision
+from app.services.reasoning import REASONING_PROFILES, code_revision
 
 from . import reasoning as reasoning_api
 from .analogy import meta, reply
@@ -46,14 +47,7 @@ from .reasoning import build, run
 router = APIRouter()
 log = logging.getLogger("app.link_cards")
 
-# 계약의 오류 코드 (Error503LinkCard). 오류 표(app/core/errors.py)로 옮기면 이 줄은 지운다
-ERRORS.setdefault("WEB_SEARCH_UNAVAILABLE", (503, False, "웹 검색을 쓸 수 없는 설정입니다."))
-
-# 생성 지시문·코드 검사·확인 지시문·URL 규칙이 이 profile 의 동작이다. prompt 는 생성 지시문의 판이고, 확인의 판은 응답의 check.promptVersion 에 따로 온다.
-# REASONING_PROFILES 로 옮기면 이 표는 비운다 (아래 profile_of 는 그쪽을 먼저 본다)
-LINK_CARD = ReasoningProfile("link-card-llm-1", "link-card", "llm", generate_service.PROMPT_VERSION,
-                             ("links/generate.py", "links/check.py", "links/external.py"), ("link_generate", "link_check"))
-PROFILES = {LINK_CARD.id: LINK_CARD}
+LINK_CARD = REASONING_PROFILES["link-card-llm-1"]
 CHECK_FILES = ("links/check.py",)
 CHECK_DEFAULT_MODEL = "claude-sonnet-5-5"       # /dev 와 같다: 확인 모델을 정하지 않았을 때 (anthropic). 생성 기본(claude-opus-5-5)과 달라야 한다
 CALL_LIMITS = {"generate": 1, "check": 1}       # 요청 하나가 부를 수 있는 돈이 드는 호출 수
@@ -65,7 +59,7 @@ _init = threading.Lock()
 # ---- 준비 ----
 
 def _llm(role: str, effort: str, default_model: str | None = None):
-    """역할별 LLM. AI_{ROLE}_LLM_* → AI_LLM_* → ANTHROPIC_API_KEY 의 anthropic 기본 모델 (app.main.role_llm_config 와 같은 규칙).
+    """(제공자, 역할별 LLM). AI_{ROLE}_LLM_* → AI_LLM_* → ANTHROPIC_API_KEY 의 anthropic 기본 모델 (app.main.role_llm_config 와 같은 규칙).
     anthropic 이면 AI_{ROLE}_LLM_MODEL 이 있으면 그것, 없고 AI_LLM_MODEL 도 없으면 default_model (이 역할의 기본 모델)."""
     from dataclasses import replace
 
@@ -74,39 +68,51 @@ def _llm(role: str, effort: str, default_model: str | None = None):
     cfg = role_llm_config(role, effort)
     if cfg is None:
         log.error("연결형 카드 %s LLM 제공자가 없다 (AI_%s_LLM_PROVIDER, AI_LLM_PROVIDER 또는 ANTHROPIC_API_KEY)", role, role.upper())
-        return None
+        return None, None
     own = (os.environ.get(f"AI_{role.upper()}_LLM_MODEL") or "").strip()
     if cfg.provider == "anthropic" and (own or default_model and not os.environ.get("AI_LLM_MODEL")):
         cfg = replace(cfg, model=own or default_model)     # 제공자를 정하지 않고 ANTHROPIC_API_KEY 로 물러났어도 역할의 모델은 따른다
+    try:
+        llm = make_llm(cfg)
+    except Exception as e:          # 제공자의 키가 없는 등: 이 역할만 준비되지 않은 상태로 둔다 (제공자 이름은 남긴다: 웹 검색 판단에 쓴다)
+        log.error("연결형 카드 %s LLM 을 만들지 못했다: %s", role, e)
+        return cfg.provider, None
     log.info("연결형 카드 %s LLM: %s · %s · effort %s", role, cfg.provider, cfg.model, cfg.effort)
-    return make_llm(cfg)
+    return cfg.provider, llm
 
 
 def prepare_state(app):
-    """생성·확인 LLM 과 동시 호출 자리를 한 번 만든다. 이미 넣어 둔 것(시험의 가짜)은 그대로 둔다. 만들지 못한 LLM 은 None 이고 그 요청은 503 이다."""
+    """생성·확인 LLM 과 동시 호출 자리를 한 번 만들고, 이 operation 을 받을 수 있는지(app.state.link_card)를 정한다.
+    넣어 둔 것(create_app 의 link_generate_llm · link_check_llm)은 그대로 둔다. 만들지 못한 LLM 은 None 이고 그 요청은 503 이다."""
     st = app.state
-    if getattr(st, "link_card_slots", None) is not None:
-        return
+    settings = st.settings
     with _init:
-        if getattr(st, "link_card_slots", None) is not None:
-            return
-        settings = st.settings
-        for name, role, effort, default in (("link_generate", "link_generate", "medium", None),
-                                            ("link_check", "link_check", "low", CHECK_DEFAULT_MODEL)):
-            if getattr(st, name, None) is None:
-                try:
-                    setattr(st, name, _llm(role, effort, default) if settings.link_cards_llm else None)
-                except Exception as e:          # 설정이 틀렸다: 이 operation 만 준비되지 않은 상태로 둔다
-                    log.error("연결형 카드 %s LLM 을 만들지 못했다: %s", role, e)
-                    setattr(st, name, None)
-        gen, chk = st.link_generate, st.link_check
-        if gen is not None and chk is not None and gen.model == chk.model:
-            log.warning("연결형 카드 확인 모델이 생성 모델과 같다. 카드 만들기 요청은 422 UNSUPPORTED_PROFILE 이 된다")
-        st.link_card_slots = threading.BoundedSemaphore(max(1, settings.link_cards_llm_max_concurrency))
+        if not getattr(st, "link_card_built", False):
+            st.link_card_built = True
+            if settings.link_cards_llm:
+                if getattr(st, "link_generate", None) is None:
+                    st.link_generate_provider, st.link_generate = _llm("link_generate", "medium")
+                if getattr(st, "link_check", None) is None:
+                    _, st.link_check = _llm("link_check", "low", CHECK_DEFAULT_MODEL)
+            gen, chk = getattr(st, "link_generate", None), getattr(st, "link_check", None)
+            if gen is not None and chk is not None and gen.model == chk.model:
+                log.warning("연결형 카드 확인 모델이 생성 모델과 같다. 카드 만들기 요청은 422 UNSUPPORTED_PROFILE 이 된다")
+        if getattr(st, "link_card_slots", None) is None:
+            st.link_card_slots = threading.BoundedSemaphore(max(1, settings.link_cards_llm_max_concurrency))
+        gen, chk = getattr(st, "link_generate", None), getattr(st, "link_check", None)
+        st.link_card = True if settings.link_cards_llm and not web_search_unavailable(st) and gen is not None and chk is not None else None
 
 
-def profile_of(pid: str):
-    return REASONING_PROFILES.get(pid) or PROFILES.get(pid)
+def generate_provider(st) -> str | None:
+    gen = getattr(st, "link_generate", None)
+    return getattr(gen, "provider", None) if gen is not None else getattr(st, "link_generate_provider", None)
+
+
+def web_search_unavailable(st) -> bool:
+    """웹 검색이 꺼져 있거나, 생성 제공자가 anthropic 이 아니거나(그 제공자의 키가 없어 모델을 만들지 못했어도), 생성 모델이 웹 검색을 못 한다."""
+    gen, provider = getattr(st, "link_generate", None), generate_provider(st)
+    return (not st.settings.link_web_search or (provider is not None and provider != "anthropic")
+            or (gen is not None and not hasattr(gen, "complete_web")))
 
 
 async def begin(request: Request):
@@ -120,7 +126,7 @@ async def begin(request: Request):
     data = await read_json_body(request)
     req = parse_model(LinkCardRequest, data)
     check_idempotency(idem, req.context)
-    profile = profile_of(req.profileVersion)
+    profile = REASONING_PROFILES.get(req.profileVersion)
     if profile is None or profile.operation != "link-card":
         raise AiError("UNSUPPORTED_PROFILE", [("profileVersion", "unknown_reference")])
     return t0, data, req, profile
@@ -130,7 +136,7 @@ async def begin(request: Request):
 
 class Calls:
     """한 요청의 돈이 드는 호출. 종류마다 CALL_LIMITS 를 넘기면 부르지 않는다. 호출마다 프로세스 전체 자리(slots) 하나를 잡고,
-    deadline(time.monotonic 기준)까지 자리가 나지 않으면 부르지 않고 LLMError("timeout") 이다."""
+    deadline(time.monotonic 기준)까지 자리가 나지 않으면 부르지 않고 LLMError("timeout") 이다. fn 은 마감까지 남은 초를 받는다."""
 
     def __init__(self, slots, deadline: float):
         self.slots, self.deadline = slots, deadline
@@ -146,7 +152,7 @@ class Calls:
         if wait <= 0 or not self.slots.acquire(timeout=wait):
             raise LLMError("timeout", "no free link card LLM slot before the request deadline")
         try:
-            return fn()
+            return fn(max(1.0, self.deadline - time.monotonic()))           # 남은 시간: 한 번의 호출이 마감을 크게 넘지 않게 SDK 제한 시간으로 쓴다
         finally:
             self.slots.release()
 
@@ -220,9 +226,9 @@ def publishable(item: dict) -> bool:
 
 
 def fingerprints(a, b) -> tuple[str, str]:
-    """(fingerprint, basisHash). sentenceId 가 작은 쪽이 앞이라 a·b 순서와 무관하다 (계약)."""
-    lo, hi = sorted((a, b), key=lambda s: s.sentenceId)
-    pair = hashlib.sha256(f"link-pair-1\x1f{lo.sentenceId}\x1f{hi.sentenceId}".encode()).hexdigest()
+    """(fingerprint, basisHash). sentenceId 는 소문자로 맞추고, 작은 쪽이 앞이라 a·b 순서와 대소문자에 무관하다 (계약)."""
+    lo, hi = sorted((a, b), key=lambda s: s.sentenceId.lower())
+    pair = hashlib.sha256(f"link-pair-1\x1f{lo.sentenceId.lower()}\x1f{hi.sentenceId.lower()}".encode()).hexdigest()
     basis = hashlib.sha256(f"link-basis-1\x1f{lo.text}\x1f{hi.text}".encode()).hexdigest()
     return pair, basis
 
@@ -253,7 +259,7 @@ async def cards(request: Request):
     st = request.app.state
     prepare_state(request.app)
     gen, chk = st.link_generate, st.link_check
-    if not st.settings.link_web_search or (gen is not None and (gen.provider != "anthropic" or not hasattr(gen, "complete_web"))):
+    if web_search_unavailable(st):
         raise AiError("WEB_SEARCH_UNAVAILABLE")
     if gen is not None and chk is not None and chk.model == gen.model:      # 부르기 전에 거절한다 (준비되지 않았으면 run 이 503)
         raise AiError("UNSUPPORTED_PROFILE", [("profileVersion", "invalid")])

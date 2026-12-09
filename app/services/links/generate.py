@@ -113,9 +113,27 @@ def _text(d: dict, key: str) -> str:
     return v.strip() if isinstance(v, str) else ""
 
 
-def code_check(res, a_text: str, b_text: str, accept=None) -> dict:
+MIN_QUOTE = 4           # 운영의 인용 하한 (공백을 뺀 글자 수). "는" 같은 한 글자는 어디에나 들어 있어 근거가 되지 않는다
+
+
+def _spaces(t: str) -> str:
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _quoted(quote: str, text: str, strict: bool) -> bool:
+    """quote 가 text 안에 있는가. strict: 이어진 공백 차이만 허용하고 MIN_QUOTE 글자 이상 (계약). 아니면 마크다운 기호도 지우고 본다 (/dev)."""
+    if not quote:
+        return False
+    if strict:
+        return len(re.sub(r"\s", "", quote)) >= MIN_QUOTE and _spaces(quote) in _spaces(text)
+    return _norm(quote) in _norm(text)
+
+
+def code_check(res, a_text: str, b_text: str, accept=None, strict: bool = False) -> dict:
     """생성 결과(res: WebResult)를 코드로 검사한다 (모델을 부르지 않는다). /dev 의 생성과 운영의 카드 만들기(POST /link-cards/cards)가 함께 쓴다.
     accept(item) 가 False 인 출처는 지어낸 URL 처럼 버리고 dropped 에 센다 (운영: 안전하지 않은 URL · 요약이 없거나 너무 긴 것).
+    strict: 인용(fromA·fromB)을 계약대로 본다 — 이어진 공백 차이만 허용하고(마크다운 기호를 지우지 않는다) 공백을 뺀 MIN_QUOTE 글자 미만은 받지 않는다 (운영).
+            /dev 는 기호를 지우고 비교하는 예전 검사 그대로다.
     반환: {status: candidate|held|known, codes[CODE_REASONS 의 키], newKeyword, conclusion, fromA, fromB, external[{url, title, quote}], dropped, reason}."""
     d = res.data if isinstance(res.data, dict) else {}
     codes: list[str] = []
@@ -143,10 +161,10 @@ def code_check(res, a_text: str, b_text: str, accept=None) -> dict:
     else:
         if len(conclusion) < 15:
             status, codes = "held", ["conclusion_too_short"]
-        if not from_a or _norm(from_a) not in _norm(a_text):
+        if not _quoted(from_a, a_text, strict):
             status = "held"
             codes.append("quote_a_mismatch")
-        if not from_b or _norm(from_b) not in _norm(b_text):
+        if not _quoted(from_b, b_text, strict):
             status = "held"
             codes.append("quote_b_mismatch")
         if not external:
@@ -275,24 +293,28 @@ CHECK_CODES = {"onTopic": "off_topic", "bothUsed": "one_sided", "newInfo": "no_n
 
 def link_card(llm, checker, a: dict, b: dict, call=None, accept=None) -> dict:
     """a, b: {keyword, note(노트 제목), text}. llm: complete_web 이 있는 것 (anthropic). checker: check.KnowledgeChecker (cache_dir 없이).
-    call(kind, fn): 돈이 드는 호출을 감싼다 (kind = generate | check). 상한·동시 호출 자리는 부르는 쪽이 정한다.
+    call(kind, fn): 돈이 드는 호출을 감싼다 (kind = generate | check). fn(남은 초) 를 부른다. 상한·동시 호출 자리·마감은 부르는 쪽이 정한다.
     accept(item): 운영에서 쓸 수 없는 출처를 버린다 (code_check).
-    생성의 LLMError 는 그대로 올라간다 (요청 전체의 오류). 확인의 LLMError 는 held + check_unavailable 이다.
+    생성의 LLMError 는 그대로 올라간다 (요청 전체의 오류: pause_turn·검색 상한 초과도 invalid_output). 확인의 LLMError 는 held + check_unavailable 이다.
     반환: {status: ready|held|known, codes, newKeyword, conclusion, fromA, fromB, sources[{url, title, quote, support}], dropped, reach, warnings[code],
            reason, checked(확인 단계가 답했나), result(생성의 WebResult)}."""
-    call = call or (lambda kind, fn: fn())
+    call = call or (lambda kind, fn: fn(None))
     user = json.dumps({"A": {k: a[k] for k in ("keyword", "note", "text")}, "B": {k: b[k] for k in ("keyword", "note", "text")}}, ensure_ascii=False)
-    res = call("generate", lambda: llm.complete_web(SYSTEM, user, SCHEMA, "new_knowledge", MAX_SEARCHES, WEB_SEARCH_BASIC, submit=SUBMIT))
+    # pause_turn 을 이어 보내지 않는다 (resume=False): 이어 보내면 생성 한 번이 모델 요청·검색 여러 번이 된다. 남은 시간을 이 호출의 제한 시간으로 넘긴다
+    res = call("generate", lambda left: llm.complete_web(SYSTEM, user, SCHEMA, "new_knowledge", MAX_SEARCHES, WEB_SEARCH_BASIC, submit=SUBMIT,
+                                                         resume=False, timeout=left))
     if not isinstance(res.data, dict):
         raise LLMError("invalid_output", "not an object")
-    c = code_check(res, a["text"], b["text"], accept)
+    if res.searches > MAX_SEARCHES:                     # 상한을 넘겨 검색한 답은 카드로 내보내지 않는다
+        raise LLMError("invalid_output", f"searches={res.searches}")
+    c = code_check(res, a["text"], b["text"], accept, strict=True)
     out = {"status": c["status"], "codes": c["codes"], "newKeyword": c["newKeyword"], "conclusion": c["conclusion"], "fromA": c["fromA"],
            "fromB": c["fromB"], "sources": [], "dropped": c["dropped"], "reach": None, "warnings": [], "reason": c["reason"], "checked": False,
            "result": res}
     if c["status"] != "candidate":
         return out
     try:
-        r = call("check", lambda: checker.check(a, b, c["newKeyword"], c["conclusion"], c["external"]))
+        r = call("check", lambda left: checker.check(a, b, c["newKeyword"], c["conclusion"], c["external"]))
     except LLMError:
         return {**out, "status": "held", "codes": ["check_unavailable"], "reason": ""}
     codes = [code for k, code in CHECK_CODES.items() if not r["flags"][k]]
