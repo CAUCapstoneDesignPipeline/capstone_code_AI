@@ -21,6 +21,7 @@ from pydantic import ValidationError
 from app.schemas.common import Span
 from app.schemas.knowledge import Concept, ExternalSource, PageSource
 from app.services.llm import LLMError
+from app.services.llm.anthropic_llm import WEB_SEARCH_BASIC          # 카드 만들기의 검색 도구: /dev 의 기본과 같은 기본판
 
 from .check import PROBLEMS
 
@@ -95,6 +96,68 @@ def merge_external(external: list[dict], *sides: dict) -> list[dict]:
     return out[:10]
 
 
+# 코드 검사의 이유 코드 (계약 AiLinkCardResponse.reasons 와 같은 이름). /dev 화면은 이 글로 보인다
+CODE_REASONS = {
+    "no_new_knowledge": "합쳐도 새로 말할 수 있는 것이 없다고 판단했다",
+    "conflict": "노트의 문장과 웹 자료가 서로 맞지 않는다",
+    "conclusion_too_short": "결론이 비었거나 너무 짧다",
+    "quote_a_mismatch": "A 문장에서 쓴 부분을 그대로 옮기지 못했다",
+    "quote_b_mismatch": "B 문장에서 쓴 부분을 그대로 옮기지 못했다",
+    "no_sources": "검색에서 실제로 본 외부 출처가 없다",
+    "same_as_note": "결론이 노트 문장과 거의 같아 새 지식이 아니다",
+}
+
+
+def _text(d: dict, key: str) -> str:
+    v = d.get(key)
+    return v.strip() if isinstance(v, str) else ""
+
+
+def code_check(res, a_text: str, b_text: str, accept=None) -> dict:
+    """생성 결과(res: WebResult)를 코드로 검사한다 (모델을 부르지 않는다). /dev 의 생성과 운영의 카드 만들기(POST /link-cards/cards)가 함께 쓴다.
+    accept(item) 가 False 인 출처는 지어낸 URL 처럼 버리고 dropped 에 센다 (운영: 안전하지 않은 URL · 요약이 없거나 너무 긴 것).
+    반환: {status: candidate|held|known, codes[CODE_REASONS 의 키], newKeyword, conclusion, fromA, fromB, external[{url, title, quote}], dropped, reason}."""
+    d = res.data if isinstance(res.data, dict) else {}
+    codes: list[str] = []
+    seen = {_url(s["url"]): s["url"] for s in res.sources}
+    titles = {s["url"]: s.get("title", "") for s in res.sources}            # 제목은 모델이 쓰지 않고 검색 결과에서 가져온다
+    external, dropped = [], 0
+    proposed = d.get("external")
+    for e in (proposed if isinstance(proposed, list) else [])[:MAX_EXTERNAL]:
+        e = e if isinstance(e, dict) else {}
+        real = seen.get(_url(e.get("url") if isinstance(e.get("url"), str) else ""))
+        if real is None:
+            dropped += 1
+        elif all(real != x["url"] for x in external):
+            item = {"url": real, "title": (titles.get(real) or "").strip(), "quote": _text(e, "quote")}
+            if accept is not None and not accept(item):
+                dropped += 1
+            else:
+                external.append(item)
+    conclusion, from_a, from_b = _text(d, "conclusion"), _text(d, "fromA"), _text(d, "fromB")
+    status = "candidate"
+    if d.get("status") == "no_new_knowledge":
+        status, codes = "held", ["no_new_knowledge"]
+    elif d.get("status") == "conflict":
+        status, codes = "held", ["conflict"]
+    else:
+        if len(conclusion) < 15:
+            status, codes = "held", ["conclusion_too_short"]
+        if not from_a or _norm(from_a) not in _norm(a_text):
+            status = "held"
+            codes.append("quote_a_mismatch")
+        if not from_b or _norm(from_b) not in _norm(b_text):
+            status = "held"
+            codes.append("quote_b_mismatch")
+        if not external:
+            status = "held"
+            codes.append("no_sources")
+        if status == "candidate" and any(SequenceMatcher(None, _norm(conclusion), _norm(x)).ratio() >= SIMILAR for x in (a_text, b_text)):
+            status, codes = "known", ["same_as_note"]
+    return {"status": status, "codes": codes, "newKeyword": _text(d, "newKeyword"), "conclusion": conclusion, "fromA": from_a, "fromB": from_b,
+            "external": external, "dropped": dropped, "reason": _text(d, "reason")}
+
+
 class KnowledgeGenerator:
     def __init__(self, llm, cache_dir: Path | None, tool: str | None = None, checker=None):
         """llm: AnthropicLLM 처럼 complete_web(system, user, schema, name, max_searches, tool) 가 있는 것.
@@ -147,45 +210,17 @@ class KnowledgeGenerator:
 
     @staticmethod
     def _check(res, a: dict, b: dict, concept_id: str) -> dict:
-        d = res.data
-        reasons: list[str] = []
-        seen = {_url(s["url"]): s["url"] for s in res.sources}
-        titles = {s["url"]: s.get("title", "") for s in res.sources}            # 제목은 모델이 쓰지 않고 검색 결과에서 가져온다
-        external, dropped = [], 0
-        for e in d.get("external", [])[:MAX_EXTERNAL]:
-            real = seen.get(_url(e.get("url", "")))
-            if real is None:
-                dropped += 1
-            elif all(real != x["url"] for x in external):
-                external.append({"url": real, "title": titles.get(real, "").strip(), "quote": e.get("quote", "").strip()})
-        conclusion, from_a, from_b = d.get("conclusion", "").strip(), d.get("fromA", "").strip(), d.get("fromB", "").strip()
-        status = "candidate"
-        if d.get("status") == "no_new_knowledge":
-            status, reasons = "held", ["합쳐도 새로 말할 수 있는 것이 없다고 판단했다"]
-        elif d.get("status") == "conflict":
-            status, reasons = "held", ["노트의 문장과 웹 자료가 서로 맞지 않는다"]
-        else:
-            if len(conclusion) < 15:
-                status, reasons = "held", ["결론이 비었거나 너무 짧다"]
-            if not from_a or _norm(from_a) not in _norm(a["text"]):
-                status = "held"
-                reasons.append("A 문장에서 쓴 부분을 그대로 옮기지 못했다")
-            if not from_b or _norm(from_b) not in _norm(b["text"]):
-                status = "held"
-                reasons.append("B 문장에서 쓴 부분을 그대로 옮기지 못했다")
-            if not external:
-                status = "held"
-                reasons.append("검색에서 실제로 본 외부 출처가 없다" + (f" (지어낸 URL {dropped}개를 버렸다)" if dropped else ""))
-            if status == "candidate" and any(SequenceMatcher(None, _norm(conclusion), _norm(x["text"])).ratio() >= SIMILAR for x in (a, b)):
-                status, reasons = "known", ["결론이 노트 문장과 거의 같아 새 지식이 아니다"]
+        c = code_check(res, a["text"], b["text"])
+        status = c["status"]
+        reasons = [CODE_REASONS[k] + (f" (지어낸 URL {c['dropped']}개를 버렸다)" if k == "no_sources" and c["dropped"] else "") for k in c["codes"]]
         concept = None
         if status == "candidate":
             try:
-                concept = KnowledgeGenerator._concept(concept_id, a, b, conclusion, external)
+                concept = KnowledgeGenerator._concept(concept_id, a, b, c["conclusion"], c["external"])
             except (ValidationError, ValueError) as err:
                 status, reasons = "held", [f"개념 형식을 만들지 못했다: {err.errors()[0]['msg'] if isinstance(err, ValidationError) else err}"]
-        return {"status": status, "reasons": reasons, "newKeyword": d.get("newKeyword", "").strip(), "conclusion": conclusion,
-                "fromA": from_a, "fromB": from_b, "external": external, "reason": d.get("reason", "").strip(), "concept": concept,
+        return {"status": status, "reasons": reasons, "newKeyword": c["newKeyword"], "conclusion": c["conclusion"],
+                "fromA": c["fromA"], "fromB": c["fromB"], "external": c["external"], "reason": c["reason"], "concept": concept,
                 "searches": res.searches, "model": res.model, "promptVersion": PROMPT_VERSION}
 
     @staticmethod
@@ -229,3 +264,43 @@ class KnowledgeGenerator:
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             (self.cache_dir / f"{key}.json").write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+# ---- 운영의 카드 만들기 (POST /link-cards/cards, profile link-card-llm-1) ----
+# /dev 의 KnowledgeGenerator 와 같은 지시문·검사·확인을 쓰되, 디스크(캐시·받아들인 지식)를 읽거나 쓰지 않고 요청 하나로 끝낸다.
+# 돈이 드는 호출은 요청마다 생성 1번(웹 검색 max_uses=MAX_SEARCHES)과 확인 1번뿐이다. 다시 부르지 않는다 (SDK 자동 재시도도 0).
+
+CHECK_CODES = {"onTopic": "off_topic", "bothUsed": "one_sided", "newInfo": "no_new_info", "selfContained": "not_self_contained"}
+
+
+def link_card(llm, checker, a: dict, b: dict, call=None, accept=None) -> dict:
+    """a, b: {keyword, note(노트 제목), text}. llm: complete_web 이 있는 것 (anthropic). checker: check.KnowledgeChecker (cache_dir 없이).
+    call(kind, fn): 돈이 드는 호출을 감싼다 (kind = generate | check). 상한·동시 호출 자리는 부르는 쪽이 정한다.
+    accept(item): 운영에서 쓸 수 없는 출처를 버린다 (code_check).
+    생성의 LLMError 는 그대로 올라간다 (요청 전체의 오류). 확인의 LLMError 는 held + check_unavailable 이다.
+    반환: {status: ready|held|known, codes, newKeyword, conclusion, fromA, fromB, sources[{url, title, quote, support}], dropped, reach, warnings[code],
+           reason, checked(확인 단계가 답했나), result(생성의 WebResult)}."""
+    call = call or (lambda kind, fn: fn())
+    user = json.dumps({"A": {k: a[k] for k in ("keyword", "note", "text")}, "B": {k: b[k] for k in ("keyword", "note", "text")}}, ensure_ascii=False)
+    res = call("generate", lambda: llm.complete_web(SYSTEM, user, SCHEMA, "new_knowledge", MAX_SEARCHES, WEB_SEARCH_BASIC, submit=SUBMIT))
+    if not isinstance(res.data, dict):
+        raise LLMError("invalid_output", "not an object")
+    c = code_check(res, a["text"], b["text"], accept)
+    out = {"status": c["status"], "codes": c["codes"], "newKeyword": c["newKeyword"], "conclusion": c["conclusion"], "fromA": c["fromA"],
+           "fromB": c["fromB"], "sources": [], "dropped": c["dropped"], "reach": None, "warnings": [], "reason": c["reason"], "checked": False,
+           "result": res}
+    if c["status"] != "candidate":
+        return out
+    try:
+        r = call("check", lambda: checker.check(a, b, c["newKeyword"], c["conclusion"], c["external"]))
+    except LLMError:
+        return {**out, "status": "held", "codes": ["check_unavailable"], "reason": ""}
+    codes = [code for k, code in CHECK_CODES.items() if not r["flags"][k]]
+    if not r["external"] and c["external"]:
+        codes.append("unsupported_sources")
+    warnings = (["note_may_be_wrong"] if r["flags"]["noteError"] else []) + (["conclusion_may_be_wrong"] if not r["flags"]["correct"] else [])
+    done = {**out, "dropped": c["dropped"] + len(r["dropped"]), "reach": r["reach"], "reason": r["reason"], "checked": True}
+    if codes:
+        return {**done, "status": "held", "codes": codes}
+    ranked = sorted(zip(r["external"], r["supports"]), key=lambda x: 0 if x[1] == "yes" else 1)       # yes → partly (같으면 모델이 낸 순서)
+    return {**done, "status": "ready", "codes": [], "warnings": warnings, "sources": [{**e, "support": s} for e, s in ranked]}

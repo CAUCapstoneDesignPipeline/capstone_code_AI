@@ -43,6 +43,13 @@
   AI_REMINDER_SENSE_LLM   1 이면 알림 후보 쌍의 다른 뜻 판정(POST /reminder/sense-decisions, profile reminder-sense-decisions-1)을 켠다 (기본 0 — 키워드·문장·과목 이름·노트 제목이
                           OpenAI 로 나가고 호출마다 비용이 든다). OpenAI Decisions 를 OPENAI_API_KEY 와 AI_DECISIONS_MODEL (기본 gpt-6-luna) 로 부른다.
                           키가 없으면 켜져 있어도 이 경로만 준비되지 않아 503 이다. AI_DECISIONS_JUDGE(키워드 추출의 Decisions 판정)와 따로다: 한쪽을 켜거나 꺼도 다른 쪽은 그대로다
+  AI_LINK_CARDS_LLM       1 이면 연결형 카드(/link-cards/*)를 켠다 (기본 0 — 문장·키워드·노트 제목이 LLM 제공자로 나가고 호출마다 비용이 든다). 꺼져 있으면 503 SERVICE_UNAVAILABLE
+  연결형 카드 만들기 (POST /link-cards/cards, profile link-card-llm-1, app/api/v1/link_cards.py)
+    AI_LINK_GENERATE_LLM_PROVIDER / _MODEL / _EFFORT   생성 (웹 검색). anthropic 만 (기본 effort medium). 다른 제공자면 503 WEB_SEARCH_UNAVAILABLE
+    AI_LINK_CHECK_LLM_PROVIDER / _MODEL / _EFFORT      확인 (웹 검색 없음, 기본 effort low). 모델을 정하지 않았고 anthropic 이면 claude-sonnet-5-5.
+                            생성 모델과 같으면 422 UNSUPPORTED_PROFILE
+    AI_LINK_WEB_SEARCH      0 이면 카드 만들기의 웹 검색을 끈다 (기본 1). 꺼져 있으면 503 WEB_SEARCH_UNAVAILABLE (검색 없이 만들지 않는다)
+    AI_LINK_CARDS_LLM_MAX_CONCURRENCY  카드 만들기가 프로세스 전체에서 동시에 내보내는 LLM 호출 수 (기본 4). 자리를 기다리는 시간도 요청 시간 제한에 든다
   AI_EMBEDDING_PROFILES   켤 임베딩 profile id, 쉼표로 구분 (기본 없음)
   AI_DEV_UI               1 이면 개발용 playground (/dev/) 를 붙인다. 배포에서는 켜지 않는다
 
@@ -167,6 +174,10 @@ class Settings:
     analogy_llm_max_concurrency: int = 16      # AI_ANALOGY_LLM_MAX_CONCURRENCY: 비슷한 개념 추천의 LLM 동시 호출 수 (프로세스 전체)
     conversion_llm: bool = False               # AI_CONVERSION_LLM: 쪽 이미지 변환 (기본 꺼짐)
     reminder_sense_llm: bool = False           # AI_REMINDER_SENSE_LLM: 알림 후보 쌍의 다른 뜻 판정 (기본 꺼짐)
+    # 연결형 카드 (기본 꺼짐). 카드 만들기의 생성·확인 모델은 AI_LINK_GENERATE_LLM_* · AI_LINK_CHECK_LLM_* (app/api/v1/link_cards.py 가 읽는다)
+    link_cards_llm: bool = False               # AI_LINK_CARDS_LLM: 연결형 카드 전체 스위치
+    link_web_search: bool = True               # AI_LINK_WEB_SEARCH: 카드 만들기의 웹 검색
+    link_cards_llm_max_concurrency: int = 4    # AI_LINK_CARDS_LLM_MAX_CONCURRENCY: 카드 만들기의 LLM 동시 호출 수 (프로세스 전체)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -195,4 +206,7 @@ class Settings:
             analogy_llm_max_concurrency=max(1, int(env("AI_ANALOGY_LLM_MAX_CONCURRENCY", "16"))),
             conversion_llm=env("AI_CONVERSION_LLM", "0") == "1",
             reminder_sense_llm=env("AI_REMINDER_SENSE_LLM", "0") == "1",
+            link_cards_llm=env("AI_LINK_CARDS_LLM", "0") == "1",
+            link_web_search=env("AI_LINK_WEB_SEARCH", "1") == "1",
+            link_cards_llm_max_concurrency=max(1, int(env("AI_LINK_CARDS_LLM_MAX_CONCURRENCY", "4"))),
         )
