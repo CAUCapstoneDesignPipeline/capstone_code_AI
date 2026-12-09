@@ -27,7 +27,7 @@ def code_revision(*files: str) -> str:
 class ReasoningProfile:
     """불변 추론 profile. 검증 profile 은 생성 profile 과 model 또는 prompt 가 달라야 한다 (계약 §5)."""
     id: str
-    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting | reminder-sense
+    operation: str              # merge | bridges | edges | explain | explanation | links | facts | derive | external | analogy-segment | analogy-hypotheses | analogy-rank | analogy-map | analogy-verify | conversion-handwriting | reminder-sense | link-sentences | link-screen
     model: str
     prompt: str
     files: tuple[str, ...]
@@ -52,6 +52,9 @@ _DERIVE = ("derive/rules.py", "derive/bigo.py", "derive/facts.py", "derive/korea
 _LINKS = ("links/corpus.py", "links/linker.py", "links/context.py")
 # 대응 작성: 지시문 + 근거 대조. 근거 대조는 문단 분할의 줄 나누기·제목 줄·코드 블록 판정과 JSON 읽기를 가져다 쓴다
 _ANALOGY_MAP = ("analogy/mapping.py", "analogy/prompts.py", "analogy/llm_json.py", "analogy/segment.py", "concepts/markdown.py")
+# 연결형 카드의 개념 문장: 학생 모델(코드와 가중치)이 고른 키워드 → 키워드 묶기·설명 문장 고르기 → 혼자 읽을 수 있는 문장 거르기
+_LINK_SENTENCES = ("links/pairing.py", "links/keywords.py", "links/corpus.py", "concepts/describe.py", "concepts/markdown.py",
+                   "concepts/student.py", "concepts/student-1.json")
 # 알림 다른 뜻 판정: 입력 글·질문 문구 + Decisions 호출과 확률 읽기 (키워드 추출의 Decisions 판정과 같은 create_answers)
 _REMINDER_SENSE = ("reminder/sense.py", "concepts/judge.py")
 
@@ -122,4 +125,10 @@ REASONING_PROFILES = {p.id: p for p in (
     # 알림 후보 쌍의 다른 뜻 판정 (docs #77, 기본 꺼짐: AI_REMINDER_SENSE_LLM=1 이고 OPENAI_API_KEY 가 있을 때만 준비된다). BE 의 분석 필수 profile 이 아니다
     # 한 요청의 쌍 전부를 OpenAI Decisions 요청 하나로 묻는다. prompt 는 블록 모양과 두 질문 문구의 판(promptVersion)이다
     ReasoningProfile("reminder-sense-decisions-1", "reminder-sense", "llm", "reminder-sense-1", _REMINDER_SENSE, ("reminder_sense",)),
+    # 연결형 카드 (docs #92, 기본 꺼짐: AI_LINK_CARDS_LLM=1 일 때만 준비된다). BE 의 분석 필수 profile 이 아니다
+    # 개념 문장 뽑기: 학생 모델만 쓰고 LLM·OpenAI 를 부르지 않는다. model 은 학생 모델 id 다
+    ReasoningProfile("link-sentences-student-1", "link-sentences", "extract-student-1", "link-sentences-rules-1", _LINK_SENTENCES,
+                     ("link_sentences", "student", "extractor")),
+    # 쌍 선별: 작은 LLM 이 쌍마다 라벨 다섯 가지 (prompt 는 links/pair_screen.py 의 PROMPT_VERSION)
+    ReasoningProfile("link-screen-llm-1", "link-screen", "llm", "pairscreen-llm-1", ("links/pair_screen.py",), ("link_screen",)),
 )}

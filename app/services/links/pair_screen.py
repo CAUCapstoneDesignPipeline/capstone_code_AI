@@ -4,17 +4,26 @@
   useful · vague · redundant · unrelated · unusable
 실제 노트 275쌍에서 AI 라벨러와 비교했을 때 useful 로 고른 쌍의 35~44% 가 라벨러도 useful 이라 했다 (거르지 않으면 11%).
 라벨러가 useful 이라 한 것의 40~50% 만 찾는다 — 놓치는 쌍이 있다. 자동 재시도는 없고, 빠뜨린 쌍만 작은 묶음으로 한 번 더 묻는다.
-결과는 hash(제공자, 모델, 프롬프트 버전, 두 문장) 로 디스크에 캐싱한다.
+결과는 hash(제공자, 모델, 프롬프트 버전, 두 문장) 로 디스크에 캐싱한다 (cache_dir 이 있을 때만).
+
+내부 operation(screenLinkPairs, contract_screen)은 캐시 없이 쓰고, 한 묶음의 모델 출력만 어긋난 것(모양이 깨짐·거절·끊긴 답,
+useful 인데 결론이 비었거나 max_conclusion 을 넘음)을 오류로 올리지 않고 그 쌍을 다시 묻는다. 그래도 답이 없으면 unsure 다.
+제공자 오류·한도·시간 초과는 그대로 올린다. /dev 는 기본값(캐시 있음, 출력 오류를 그대로 올림)으로 쓴다.
 """
 
 import hashlib
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from app.services.llm import LLMError
 
 PROMPT_VERSION = "pairscreen-llm-1"
 LABELS = ["useful", "vague", "redundant", "unrelated", "unusable"]
 UNSURE = "unsure"
+OUTPUT_ERRORS = ("invalid_output", "refusal")      # 그 호출의 모델 출력만 어긋난 것. 나머지 LLMError 는 제공자 쪽 문제다
+CONTRACT_MAX_CONCLUSION = 500                       # AiLinkScreenResult.conclusion maxLength
 WORKERS = 8            # 묶음(10쌍)을 동시에 묻는 수. 90쌍이면 묶음 9개: 4개씩이면 3번 기다리고 8개면 2번 (모델 호출 한 번이 2~3초)
 
 SYSTEM = """You screen pairs of statements taken from a student's Korean/English lecture notes (two different notes, two different keywords).
@@ -32,20 +41,25 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["results
 
 
 class PairScreen:
-    def __init__(self, llm, cache_dir: Path | None, batch: int = 10):
+    def __init__(self, llm, cache_dir: Path | None, batch: int = 10, retry_bad_output: bool = False, max_conclusion: int | None = None):
         self.llm, self.cache_dir, self.batch = llm, cache_dir, batch
         self.prompt_version = PROMPT_VERSION
+        self.retry_bad_output = retry_bad_output        # 묶음의 출력 오류를 올리지 않고 그 쌍들을 빠뜨린 것으로 본다
+        self.max_conclusion = max_conclusion            # useful 의 결론은 1~이 글자 수여야 받는다 (아니면 빠뜨린 것으로 본다)
 
     @property
     def model(self) -> str:
         return self.llm.model
 
-    def screen(self, pairs: list[dict], on_event=None) -> dict[str, dict]:
+    def screen(self, pairs: list[dict], on_event=None, stats: dict | None = None) -> dict[str, dict]:
         """pairs: [{id, a: {keyword, text}, b: {keyword, text}}] → id → {label, conclusion, cached}.
         모델이 빠뜨린 쌍은 한 번만 더 묻고, 그래도 없으면 label 이 unsure 다.
         on_event(dict) (여러 묶음이 병렬이라 여러 스레드에서 불린다): pair(id, field: label|conclusion, delta|value) — 쓰이는 대로,
-        pair_done(id, label, conclusion, cached) — 그 쌍이 확정됐을 때. 저장된 쌍은 시작하자마자 pair_done 이다. 콜백이 예외를 던지면 모델 호출을 멈춘다."""
+        pair_done(id, label, conclusion, cached) — 그 쌍이 확정됐을 때. 저장된 쌍은 시작하자마자 pair_done 이다. 콜백이 예외를 던지면 모델 호출을 멈춘다.
+        stats (dict) 를 주면 이 호출의 모델 호출을 센다: calls, model(제공자가 알려 준 마지막 모델 id), usage(모든 호출이 토큰 수를 알려 줬을 때만
+        {"input_tokens", "output_tokens"} 합, 아니면 None)."""
         emit = on_event or (lambda e: None)
+        meter = _Meter(stats)
         out: dict[str, dict] = {}
         todo = []
         for p in pairs:
@@ -60,7 +74,7 @@ class PairScreen:
                 break
             chunks = [todo[i:i + size] for i in range(0, len(todo), size)]
             with ThreadPoolExecutor(min(WORKERS, len(chunks))) as ex:
-                for part in ex.map(lambda c: self._call(c, on_event), chunks):
+                for part in ex.map(lambda c: self._call(c, on_event, meter), chunks):
                     for p, res in part:
                         if res is not None:
                             self._cache_put(self._key(p), res)
@@ -72,7 +86,28 @@ class PairScreen:
             emit({"type": "pair_done", "id": p["id"], "label": UNSURE, "conclusion": "", "cached": False})
         return out
 
-    def _call(self, chunk: list[dict], on_event=None):
+    def _call(self, chunk: list[dict], on_event=None, meter=None):
+        try:
+            result = self._ask(chunk, on_event)
+        except LLMError as e:
+            if self.retry_bad_output and e.kind in OUTPUT_ERRORS:
+                return [(p, None) for p in chunk]
+            raise
+        if meter is not None:
+            meter.add(result)
+        data = result.data
+        got = {r["id"]: r for r in data.get("results", []) if isinstance(r, dict) and r.get("label") in LABELS}
+        return [(p, self._accept(got.get(p["id"]))) for p in chunk]
+
+    def _accept(self, r: dict | None) -> dict | None:
+        if r is None:
+            return None
+        res = {"label": r["label"], "conclusion": str(r.get("conclusion", "")).strip()}
+        if self.max_conclusion is not None and res["label"] == "useful" and not 1 <= len(res["conclusion"]) <= self.max_conclusion:
+            return None
+        return res
+
+    def _ask(self, chunk: list[dict], on_event=None):
         user = "\n\n".join(f"id: {p['id']}\nA [{p['a']['keyword']}]: {p['a']['text']}\nB [{p['b']['keyword']}]: {p['b']['text']}" for p in chunk)
         if on_event and hasattr(self.llm, "stream_json"):
             ids: dict[int, str] = {}                             # 결과 배열의 몇 번째가 어느 쌍인지: results.N.id 가 끝나면 안다
@@ -87,12 +122,8 @@ class PairScreen:
                     ids[i] = e["value"]
                 elif field in ("label", "conclusion") and ids.get(i) in valid:
                     on_event({"type": "pair", "id": ids[i], "field": field, **{k: e[k] for k in ("delta", "value") if k in e}})
-            data = self.llm.stream_json(SYSTEM, user, SCHEMA, "pair_screen", on_event=listener).data
-        else:
-            data = self.llm.complete_json(SYSTEM, user, SCHEMA, "pair_screen").data
-        got = {r["id"]: r for r in data.get("results", []) if isinstance(r, dict) and r.get("label") in LABELS}
-        return [(p, ({"label": got[p["id"]]["label"], "conclusion": str(got[p["id"]].get("conclusion", "")).strip()}
-                     if p["id"] in got else None)) for p in chunk]
+            return self.llm.stream_json(SYSTEM, user, SCHEMA, "pair_screen", on_event=listener)
+        return self.llm.complete_json(SYSTEM, user, SCHEMA, "pair_screen")
 
     def _key(self, p: dict) -> str:
         raw = json.dumps([self.llm.provider, self.llm.model, self.prompt_version, p["a"]["keyword"], p["a"]["text"],
@@ -108,3 +139,30 @@ class PairScreen:
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             (self.cache_dir / f"{key}.json").write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+
+
+class _Meter:
+    """한 screen 호출의 모델 호출 수·실제 모델 id·토큰 합. 묶음이 여러 스레드에서 끝나므로 잠근다."""
+
+    def __init__(self, stats: dict | None):
+        self.stats, self._lock = stats, threading.Lock()
+        if stats is not None:
+            stats.update(calls=0, model=None, usage={"input_tokens": 0, "output_tokens": 0})
+
+    def add(self, result):
+        if self.stats is None:
+            return
+        with self._lock:
+            s = self.stats
+            s["calls"] += 1
+            s["model"] = getattr(result, "model", None) or s["model"]
+            u = getattr(result, "usage", None)
+            if s["usage"] is not None and u:
+                s["usage"] = {k: s["usage"][k] + u[k] for k in ("input_tokens", "output_tokens")}
+            else:
+                s["usage"] = None
+
+
+def contract_screen(llm) -> PairScreen:
+    """내부 operation(screenLinkPairs)이 쓰는 선별: 캐시 없음, 출력이 어긋난 쌍은 다시 묻고 끝내 unsure, useful 결론은 계약 길이 안."""
+    return PairScreen(llm, None, retry_bad_output=True, max_conclusion=CONTRACT_MAX_CONCLUSION)
