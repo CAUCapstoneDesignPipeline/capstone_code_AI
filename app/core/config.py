@@ -43,7 +43,10 @@
   AI_REMINDER_SENSE_LLM   1 이면 알림 후보 쌍의 다른 뜻 판정(POST /reminder/sense-decisions, profile reminder-sense-decisions-1)을 켠다 (기본 0 — 키워드·문장·과목 이름·노트 제목이
                           OpenAI 로 나가고 호출마다 비용이 든다). OpenAI Decisions 를 OPENAI_API_KEY 와 AI_DECISIONS_MODEL (기본 gpt-6-luna) 로 부른다.
                           키가 없으면 켜져 있어도 이 경로만 준비되지 않아 503 이다. AI_DECISIONS_JUDGE(키워드 추출의 Decisions 판정)와 따로다: 한쪽을 켜거나 꺼도 다른 쪽은 그대로다
-  AI_LINK_CARDS_LLM       1 이면 연결형 카드(/link-cards/*)를 켠다 (기본 0 — 문장·키워드·노트 제목이 LLM 제공자로 나가고 호출마다 비용이 든다). 꺼져 있으면 503 SERVICE_UNAVAILABLE
+  AI_LINK_CARDS_LLM       1 이면 연결형 카드(/link-cards/*)를 켠다 (기본 0 — 문장·키워드·노트 제목이 LLM 제공자로 나가고 호출마다 비용이 든다). 꺼져 있으면 세 operation 모두 503 SERVICE_UNAVAILABLE 이고
+                          readiness 에 이 기능의 profile 이 나오지 않는다. 개념 문장 뽑기는 학생 모델만 쓰고 모델을 부르지 않지만 같은 스위치를 따른다.
+  AI_LINK_SCREEN_LLM_PROVIDER / _MODEL / _EFFORT   쌍 선별(link-screen-llm-1)의 모델 (기본 effort low). 읽는 방식은 AI_ANALOGY_<단계>_LLM_* 와 같다
+                          (없으면 AI_LLM_*, 그것도 없고 ANTHROPIC_API_KEY 가 있으면 anthropic 기본 모델)
   연결형 카드 만들기 (POST /link-cards/cards, profile link-card-llm-1, app/api/v1/link_cards.py)
     AI_LINK_GENERATE_LLM_PROVIDER / _MODEL / _EFFORT   생성 (웹 검색). anthropic 만 (기본 effort medium). 다른 제공자면 503 WEB_SEARCH_UNAVAILABLE
     AI_LINK_CHECK_LLM_PROVIDER / _MODEL / _EFFORT      확인 (웹 검색 없음, 기본 effort low). 모델을 정하지 않았고 anthropic 이면 claude-sonnet-5-5.
@@ -174,8 +177,7 @@ class Settings:
     analogy_llm_max_concurrency: int = 16      # AI_ANALOGY_LLM_MAX_CONCURRENCY: 비슷한 개념 추천의 LLM 동시 호출 수 (프로세스 전체)
     conversion_llm: bool = False               # AI_CONVERSION_LLM: 쪽 이미지 변환 (기본 꺼짐)
     reminder_sense_llm: bool = False           # AI_REMINDER_SENSE_LLM: 알림 후보 쌍의 다른 뜻 판정 (기본 꺼짐)
-    # 연결형 카드 (기본 꺼짐). 카드 만들기의 생성·확인 모델은 AI_LINK_GENERATE_LLM_* · AI_LINK_CHECK_LLM_* (app/api/v1/link_cards.py 가 읽는다)
-    link_cards_llm: bool = False               # AI_LINK_CARDS_LLM: 연결형 카드 전체 스위치
+    link_cards_llm: bool = False               # AI_LINK_CARDS_LLM: 연결형 카드 (기본 꺼짐). 역할별 모델은 AI_LINK_<역할>_LLM_* (위 설명)
     link_web_search: bool = True               # AI_LINK_WEB_SEARCH: 카드 만들기의 웹 검색
     link_cards_llm_max_concurrency: int = 4    # AI_LINK_CARDS_LLM_MAX_CONCURRENCY: 카드 만들기의 LLM 동시 호출 수 (프로세스 전체)
 

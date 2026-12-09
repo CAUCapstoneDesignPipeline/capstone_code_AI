@@ -1,0 +1,2248 @@
+{
+ "components": {
+  "parameters": {
+   "Idempotency-Key": {
+    "description": "context.stageExecutionId와 동일. AI 영속 cache를 뜻하지 않음",
+    "in": "header",
+    "name": "Idempotency-Key",
+    "required": true,
+    "schema": {
+     "description": "BE가 발급한 UUID",
+     "format": "uuid",
+     "type": "string"
+    }
+   },
+   "X-Attempt-Id": {
+    "description": "현재 BE lease 선점 UUID",
+    "in": "header",
+    "name": "X-Attempt-Id",
+    "required": true,
+    "schema": {
+     "description": "BE가 발급한 UUID",
+     "format": "uuid",
+     "type": "string"
+    }
+   },
+   "X-Input-SHA256": {
+    "description": "비압축 요청 JSON 바이트 SHA-256. BE는 재시도에 같은 바이트 사용",
+    "in": "header",
+    "name": "X-Input-SHA256",
+    "required": true,
+    "schema": {
+     "description": "SHA-256의 소문자 16진수",
+     "maxLength": 64,
+     "minLength": 64,
+     "pattern": "^[0-9a-f]{64}$",
+     "type": "string"
+    }
+   },
+   "X-Request-Id": {
+    "description": "HTTP 전송마다 새 UUID",
+    "in": "header",
+    "name": "X-Request-Id",
+    "required": true,
+    "schema": {
+     "description": "BE가 발급한 UUID",
+     "format": "uuid",
+     "type": "string"
+    }
+   },
+   "traceparent": {
+    "description": "선택 W3C trace context. 00 버전, all-zero trace/span 금지",
+    "in": "header",
+    "name": "traceparent",
+    "required": false,
+    "schema": {
+     "description": "",
+     "maxLength": 55,
+     "minLength": 55,
+     "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+     "type": "string"
+    }
+   }
+  },
+  "responses": {
+   "Error400": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "VALIDATION_FAILED": {
+        "value": {
+         "error": {
+          "code": "VALIDATION_FAILED",
+          "message": "요청 형식이 올바르지 않습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "VALIDATION_FAILED",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "요청 형식이 올바르지 않습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "VALIDATION_FAILED",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error401": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "SERVICE_UNAUTHENTICATED": {
+        "value": {
+         "error": {
+          "code": "SERVICE_UNAUTHENTICATED",
+          "message": "서비스 인증이 필요합니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "SERVICE_UNAUTHENTICATED",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "서비스 인증이 필요합니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "SERVICE_UNAUTHENTICATED",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error403": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "SERVICE_FORBIDDEN": {
+        "value": {
+         "error": {
+          "code": "SERVICE_FORBIDDEN",
+          "message": "이 operation을 호출할 수 없습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "SERVICE_FORBIDDEN",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "이 operation을 호출할 수 없습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "SERVICE_FORBIDDEN",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error409": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "INPUT_IDENTITY_MISMATCH": {
+        "value": {
+         "error": {
+          "code": "INPUT_IDENTITY_MISMATCH",
+          "message": "요청 식별자 또는 본문 해시가 일치하지 않습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "INPUT_IDENTITY_MISMATCH",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "요청 식별자 또는 본문 해시가 일치하지 않습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "INPUT_IDENTITY_MISMATCH",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error413": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "INPUT_TOO_LARGE": {
+        "value": {
+         "error": {
+          "code": "INPUT_TOO_LARGE",
+          "message": "분석 입력이 허용 크기를 넘었습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "INPUT_TOO_LARGE",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "분석 입력이 허용 크기를 넘었습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "INPUT_TOO_LARGE",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error415": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "UNSUPPORTED_MEDIA_TYPE": {
+        "value": {
+         "error": {
+          "code": "UNSUPPORTED_MEDIA_TYPE",
+          "message": "비압축 UTF-8 JSON만 지원합니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "UNSUPPORTED_MEDIA_TYPE",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "비압축 UTF-8 JSON만 지원합니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": false,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "UNSUPPORTED_MEDIA_TYPE",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error422": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "INVALID_POLICY": {
+        "value": {
+         "error": {
+          "code": "INVALID_POLICY",
+          "message": "관계 유형 또는 규칙이 올바르지 않습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       },
+       "INVALID_REFERENCE": {
+        "value": {
+         "error": {
+          "code": "INVALID_REFERENCE",
+          "message": "입력의 참조가 올바르지 않습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       },
+       "INVALID_SPAN": {
+        "value": {
+         "error": {
+          "code": "INVALID_SPAN",
+          "details": [
+           {
+            "field": "evidence[0]",
+            "reason": "quote_mismatch"
+           }
+          ],
+          "message": "근거 구간이 원문과 일치하지 않습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       },
+       "UNSUPPORTED_PROFILE": {
+        "value": {
+         "error": {
+          "code": "UNSUPPORTED_PROFILE",
+          "message": "지원하지 않는 추론 profile입니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "INVALID_REFERENCE",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "입력의 참조가 올바르지 않습니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": false,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "INVALID_SPAN",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "근거 구간이 원문과 일치하지 않습니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": false,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "UNSUPPORTED_PROFILE",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "지원하지 않는 추론 profile입니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": false,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "INVALID_POLICY",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "관계 유형 또는 규칙이 올바르지 않습니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": false,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        }
+       ]
+      }
+     }
+    },
+    "description": "INVALID_REFERENCE / INVALID_SPAN / UNSUPPORTED_PROFILE / INVALID_POLICY",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error429": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "AI_BUSY": {
+        "value": {
+         "error": {
+          "code": "AI_BUSY",
+          "message": "AI 처리 용량이 가득 찼습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": true
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "AI_BUSY",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "AI 처리 용량이 가득 찼습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": true,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "AI_BUSY",
+    "headers": {
+     "Retry-After": {
+      "description": "재시도까지 초. 선택 헤더",
+      "schema": {
+       "description": "",
+       "maximum": 60,
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error500": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "INTERNAL": {
+        "value": {
+         "error": {
+          "code": "INTERNAL",
+          "message": "AI 처리 중 오류가 발생했습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": true
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "INTERNAL",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "AI 처리 중 오류가 발생했습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": true,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "INTERNAL",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error502": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "INVALID_MODEL_OUTPUT": {
+        "value": {
+         "error": {
+          "code": "INVALID_MODEL_OUTPUT",
+          "message": "모델 출력이 계약을 충족하지 않습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       },
+       "MODEL_PROVIDER_ERROR": {
+        "value": {
+         "error": {
+          "code": "MODEL_PROVIDER_ERROR",
+          "message": "모델 제공자 호출에 실패했습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": true
+         }
+        }
+       },
+       "OUTPUT_LIMIT_EXCEEDED": {
+        "value": {
+         "error": {
+          "code": "OUTPUT_LIMIT_EXCEEDED",
+          "message": "모델 출력이 허용 크기를 넘었습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": false
+         }
+        }
+       }
+      },
+      "schema": {
+       "oneOf": [
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "MODEL_PROVIDER_ERROR",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "모델 제공자 호출에 실패했습니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": true,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "INVALID_MODEL_OUTPUT",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "모델 출력이 계약을 충족하지 않습니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": false,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        },
+        {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "error": {
+           "additionalProperties": false,
+           "description": "",
+           "properties": {
+            "code": {
+             "const": "OUTPUT_LIMIT_EXCEEDED",
+             "type": "string"
+            },
+            "details": {
+             "description": "",
+             "items": {
+              "$ref": "#/components/schemas/ErrorDetail"
+             },
+             "maxItems": 20,
+             "minItems": 0,
+             "type": "array"
+            },
+            "message": {
+             "const": "모델 출력이 허용 크기를 넘었습니다.",
+             "type": "string"
+            },
+            "requestId": {
+             "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+             "format": "uuid",
+             "type": "string"
+            },
+            "retryable": {
+             "const": false,
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "code",
+            "message",
+            "retryable",
+            "requestId"
+           ],
+           "type": "object"
+          }
+         },
+         "required": [
+          "error"
+         ],
+         "type": "object"
+        }
+       ]
+      }
+     }
+    },
+    "description": "MODEL_PROVIDER_ERROR / INVALID_MODEL_OUTPUT / OUTPUT_LIMIT_EXCEEDED",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error503": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "SERVICE_UNAVAILABLE": {
+        "value": {
+         "error": {
+          "code": "SERVICE_UNAVAILABLE",
+          "message": "AI 서비스를 일시적으로 사용할 수 없습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": true
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "SERVICE_UNAVAILABLE",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "AI 서비스를 일시적으로 사용할 수 없습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": true,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "SERVICE_UNAVAILABLE",
+    "headers": {
+     "Retry-After": {
+      "description": "재시도까지 초. 선택 헤더",
+      "schema": {
+       "description": "",
+       "maximum": 60,
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Error504": {
+    "content": {
+     "application/json": {
+      "examples": {
+       "MODEL_TIMEOUT": {
+        "value": {
+         "error": {
+          "code": "MODEL_TIMEOUT",
+          "message": "모델 처리 시간이 초과되었습니다.",
+          "requestId": "3016ed5d-525b-5685-af0b-8ef7cbb725ce",
+          "retryable": true
+         }
+        }
+       }
+      },
+      "schema": {
+       "additionalProperties": false,
+       "description": "",
+       "properties": {
+        "error": {
+         "additionalProperties": false,
+         "description": "",
+         "properties": {
+          "code": {
+           "const": "MODEL_TIMEOUT",
+           "type": "string"
+          },
+          "details": {
+           "description": "",
+           "items": {
+            "$ref": "#/components/schemas/ErrorDetail"
+           },
+           "maxItems": 20,
+           "minItems": 0,
+           "type": "array"
+          },
+          "message": {
+           "const": "모델 처리 시간이 초과되었습니다.",
+           "type": "string"
+          },
+          "requestId": {
+           "description": "응답 X-Request-Id. 헤더 누락/오류 시 AI가 새 값 생성",
+           "format": "uuid",
+           "type": "string"
+          },
+          "retryable": {
+           "const": true,
+           "type": "boolean"
+          }
+         },
+         "required": [
+          "code",
+          "message",
+          "retryable",
+          "requestId"
+         ],
+         "type": "object"
+        }
+       },
+       "required": [
+        "error"
+       ],
+       "type": "object"
+      }
+     }
+    },
+    "description": "MODEL_TIMEOUT",
+    "headers": {
+     "X-Request-Id": {
+      "schema": {
+       "description": "BE가 발급한 UUID",
+       "format": "uuid",
+       "type": "string"
+      }
+     }
+    }
+   }
+  },
+  "schemas": {
+   "AiLinkScreenPair": {
+    "additionalProperties": false,
+    "properties": {
+     "a": {
+      "$ref": "#/components/schemas/AiLinkScreenSide"
+     },
+     "b": {
+      "$ref": "#/components/schemas/AiLinkScreenSide"
+     },
+     "pairId": {
+      "description": "BE가 요청 안에서 쌍마다 발급한 UUID. 요청 안에서 중복 없음",
+      "format": "uuid",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pairId",
+     "a",
+     "b"
+    ],
+    "type": "object"
+   },
+   "AiLinkScreenRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "context": {
+      "$ref": "#/components/schemas/Context"
+     },
+     "pairs": {
+      "items": {
+       "$ref": "#/components/schemas/AiLinkScreenPair"
+      },
+      "maxItems": 90,
+      "minItems": 1,
+      "type": "array"
+     },
+     "profileVersion": {
+      "description": "AI profile registry에 등록된 불변 버전",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "context",
+     "profileVersion",
+     "pairs"
+    ],
+    "type": "object"
+   },
+   "AiLinkScreenResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "context": {
+      "$ref": "#/components/schemas/Context"
+     },
+     "meta": {
+      "$ref": "#/components/schemas/ResponseMeta"
+     },
+     "results": {
+      "description": "요청 pairs와 같은 순서, pairId마다 하나",
+      "items": {
+       "$ref": "#/components/schemas/AiLinkScreenResult"
+      },
+      "maxItems": 90,
+      "minItems": 1,
+      "type": "array"
+     },
+     "usage": {
+      "$ref": "#/components/schemas/AiLinkUsage"
+     }
+    },
+    "required": [
+     "context",
+     "meta",
+     "results"
+    ],
+    "type": "object"
+   },
+   "AiLinkScreenResult": {
+    "additionalProperties": false,
+    "properties": {
+     "conclusion": {
+      "description": "label=useful이면 한 문장, 아니면 빈 문자열",
+      "maxLength": 500,
+      "type": "string"
+     },
+     "label": {
+      "description": "useful: 합치면 어느 쪽에도 없는 구체적이고 맞는 결론이 나온다. vague: 관련은 있지만 막연한 말만 나온다. redundant: 한쪽이 이미 그 말을 한다. unrelated: 의미 있는 연결이 없다. unusable: 한쪽이 혼자 읽히지 않는 조각이다. unsure: 다시 물어도 모델이 답하지 않았다(라벨이 아니라 판정 없음)",
+      "enum": [
+       "useful",
+       "vague",
+       "redundant",
+       "unrelated",
+       "unusable",
+       "unsure"
+      ],
+      "type": "string"
+     },
+     "pairId": {
+      "format": "uuid",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pairId",
+     "label",
+     "conclusion"
+    ],
+    "type": "object"
+   },
+   "AiLinkScreenSide": {
+    "additionalProperties": false,
+    "properties": {
+     "keyword": {
+      "maxLength": 100,
+      "minLength": 1,
+      "type": "string"
+     },
+     "text": {
+      "description": "AiLinkSentence.text. 600자를 넘으면 BE가 앞 600자만 보낸다",
+      "maxLength": 600,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "keyword",
+     "text"
+    ],
+    "type": "object"
+   },
+   "AiLinkSentence": {
+    "additionalProperties": false,
+    "description": "개념을 설명하는 원문 문장 하나. 키워드마다 많아야 하나다",
+    "properties": {
+     "aliases": {
+      "description": "같은 키워드의 다른 이름",
+      "items": {
+       "maxLength": 100,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 10,
+      "type": "array"
+     },
+     "confidence": {
+      "description": "학생 모델의 키워드 신뢰도",
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+     },
+     "endOffset": {
+      "description": "UTF-16 코드 단위, 끝 제외",
+      "maximum": 100000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "keyword": {
+      "description": "키워드 이름(NFC). BE가 공통 키워드 언급 신호와 카드의 키워드에 쓴다",
+      "maxLength": 100,
+      "minLength": 1,
+      "type": "string"
+     },
+     "ordinal": {
+      "description": "응답 안의 순번. 0부터 빈틈없이 오른다. 문서 순서다",
+      "maximum": 399,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "quote": {
+      "description": "노트 본문의 [startOffset,endOffset) 그대로. 카드의 근거 문장이다",
+      "maxLength": 2000,
+      "minLength": 1,
+      "type": "string"
+     },
+     "startOffset": {
+      "description": "UTF-16 코드 단위, 시작 포함",
+      "maximum": 100000,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "terms": {
+      "description": "공유 낱말 신호용 낱말 (operation 설명의 규칙)",
+      "items": {
+       "maxLength": 100,
+       "minLength": 3,
+       "type": "string"
+      },
+      "maxItems": 80,
+      "type": "array"
+     },
+     "text": {
+      "description": "quote에서 **·__·` 를 지우고 앞뒤 공백을 뺀 글. 임베딩·선별·생성에 보내는 글이다",
+      "maxLength": 300,
+      "minLength": 20,
+      "type": "string"
+     }
+    },
+    "required": [
+     "ordinal",
+     "keyword",
+     "aliases",
+     "text",
+     "startOffset",
+     "endOffset",
+     "quote",
+     "confidence",
+     "terms"
+    ],
+    "type": "object"
+   },
+   "AiLinkSentencesRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "context": {
+      "$ref": "#/components/schemas/Context"
+     },
+     "note": {
+      "$ref": "#/components/schemas/NoteSnapshot",
+      "description": "noteId·noteVersion·inputRevision은 context와 같다"
+     },
+     "profileVersion": {
+      "description": "AI profile registry에 등록된 불변 버전",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "context",
+     "profileVersion",
+     "note"
+    ],
+    "type": "object"
+   },
+   "AiLinkSentencesResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "context": {
+      "$ref": "#/components/schemas/Context"
+     },
+     "excluded": {
+      "additionalProperties": false,
+      "properties": {
+       "unreadable": {
+        "description": "혼자 읽을 수 없어 뺀 설명 문장 수",
+        "minimum": 0,
+        "type": "integer"
+       }
+      },
+      "required": [
+       "unreadable"
+      ],
+      "type": "object"
+     },
+     "meta": {
+      "$ref": "#/components/schemas/ResponseMeta"
+     },
+     "sentences": {
+      "items": {
+       "$ref": "#/components/schemas/AiLinkSentence"
+      },
+      "maxItems": 400,
+      "type": "array"
+     }
+    },
+    "required": [
+     "context",
+     "meta",
+     "sentences",
+     "excluded"
+    ],
+    "type": "object"
+   },
+   "AiLinkUsage": {
+    "additionalProperties": false,
+    "description": "한 요청이 쓴 LLM 토큰 합. 셀 수 없으면 이 객체를 넣지 않는다",
+    "properties": {
+     "inputTokens": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "outputTokens": {
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "inputTokens",
+     "outputTokens"
+    ],
+    "type": "object"
+   },
+   "Context": {
+    "additionalProperties": false,
+    "description": "",
+    "properties": {
+     "analysisJobId": {
+      "description": "BE가 발급한 UUID",
+      "format": "uuid",
+      "type": "string"
+     },
+     "graphRevision": {
+      "description": "사용자 그래프 입력 revision",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "inputRevision": {
+      "description": "이동·주제 변경도 감지하는 분석 revision",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "noteId": {
+      "description": "BE가 발급한 UUID",
+      "format": "uuid",
+      "type": "string"
+     },
+     "noteVersion": {
+      "description": "작업 시작 원문의 version",
+      "maximum": 2147483647,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "pipelineVersion": {
+      "description": "불변 단계 manifest 버전",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+     },
+     "stageExecutionId": {
+      "description": "논리 operation·batch 실행 UUID. Idempotency-Key와 일치",
+      "format": "uuid",
+      "type": "string"
+     },
+     "userId": {
+      "description": "BE가 인증·소유 검증한 사용자. AI는 권한을 자체 조회하지 않음",
+      "format": "uuid",
+      "type": "string"
+     }
+    },
+    "required": [
+     "analysisJobId",
+     "stageExecutionId",
+     "userId",
+     "noteId",
+     "noteVersion",
+     "inputRevision",
+     "graphRevision",
+     "pipelineVersion"
+    ],
+    "type": "object"
+   },
+   "ErrorDetail": {
+    "additionalProperties": false,
+    "description": "",
+    "properties": {
+     "field": {
+      "description": "원문 값 없는 필드 경로",
+      "maxLength": 160,
+      "minLength": 1,
+      "type": "string"
+     },
+     "reason": {
+      "description": "",
+      "enum": [
+       "missing",
+       "invalid",
+       "too_large",
+       "out_of_range",
+       "unknown_reference",
+       "quote_mismatch",
+       "surrogate_boundary",
+       "not_nfc",
+       "duplicate"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "field",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "NoteSnapshot": {
+    "additionalProperties": false,
+    "description": "",
+    "properties": {
+     "body": {
+      "description": "저장된 NFC 마크다운 그대로. 개행·공백 보존",
+      "maxLength": 50000,
+      "minLength": 0,
+      "type": "string"
+     },
+     "bodySha256": {
+      "description": "SHA-256의 소문자 16진수",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+     },
+     "inputRevision": {
+      "description": "",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "noteId": {
+      "description": "BE가 발급한 UUID",
+      "format": "uuid",
+      "type": "string"
+     },
+     "noteVersion": {
+      "description": "",
+      "maximum": 2147483647,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "title": {
+      "description": "NFC 제목, 코드 포인트 길이",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "topic": {
+      "$ref": "#/components/schemas/TopicSnapshot"
+     }
+    },
+    "required": [
+     "noteId",
+     "noteVersion",
+     "inputRevision",
+     "title",
+     "body",
+     "bodySha256",
+     "topic"
+    ],
+    "type": "object"
+   },
+   "ResponseMeta": {
+    "additionalProperties": false,
+    "description": "",
+    "properties": {
+     "durationMs": {
+      "description": "AI 처리 소요 시간",
+      "maximum": 120000,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "model": {
+      "description": "실제 모델 id",
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     },
+     "modelRevision": {
+      "description": "고정 revision 또는 제공자가 반환한 식별자",
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     },
+     "preprocessingVersion": {
+      "description": "마크다운 처리·임베딩 전처리 버전",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+     },
+     "profileVersion": {
+      "description": "등록된 불변 추론 profile",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+     },
+     "promptVersion": {
+      "description": "임베딩은 null. 그 밖은 비어 있지 않은 prompt 버전",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "provider": {
+      "description": "실제로 호출한 제공자 식별자",
+      "maxLength": 80,
+      "minLength": 1,
+      "type": "string"
+     },
+     "schemaVersion": {
+      "const": "1.0",
+      "type": "string"
+     }
+    },
+    "required": [
+     "profileVersion",
+     "provider",
+     "model",
+     "modelRevision",
+     "promptVersion",
+     "schemaVersion",
+     "preprocessingVersion",
+     "durationMs"
+    ],
+    "type": "object"
+   },
+   "TopicSnapshot": {
+    "additionalProperties": false,
+    "description": "",
+    "properties": {
+     "id": {
+      "description": "미분류일 때만 null",
+      "format": "uuid",
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "name": {
+      "description": "미분류이면 미분류",
+      "maxLength": 50,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name"
+    ],
+    "type": "object"
+   }
+  }
+ },
+ "paths": {
+  "/link-cards/pair-screenings": {
+   "post": {
+    "description": "BE가 고른 문장 쌍(최대 90개)마다 두 문장과 일반 상식을 합쳐 어느 쪽에도 없는 구체적이고 맞는 결론이 나오는지를 라벨 다섯 가지(useful·vague·redundant·unrelated·unusable)로 답한다. profile은 link-screen-llm-1이고 작은 모델을 쓴다. AI는 10쌍씩 묶어 동시에 묻고, 모델이 빠뜨린 쌍만 한 번 더 묻는다. 그래도 답이 없는 쌍은 label=unsure다(오류가 아니다). results는 요청의 pairId마다 정확히 하나다. conclusion은 label=useful일 때만 한 문장이고 그 밖에는 빈 문자열이다. 이 conclusion은 선별용 메모이며 카드의 결론이 아니다. 제공자 오류와 시간 초과는 요청 전체의 오류다(502·504·429). 연결형 카드(docs #92)의 제안 operation이며 팀 검토 전이다. AI에서 이 기능은 기본 꺼짐(AI_LINK_CARDS_LLM)이고 꺼져 있으면 503 SERVICE_UNAVAILABLE이다. AI는 노트·결과를 저장하지 않고 캐시를 쓰지 않는다. 규칙은 api/rules.md \"연결형 카드\", 설명은 api/ai-api.md, 예시 파일은 api/examples/link-cards/.",
+    "operationId": "screenLinkPairs",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/X-Request-Id"
+     },
+     {
+      "$ref": "#/components/parameters/X-Attempt-Id"
+     },
+     {
+      "$ref": "#/components/parameters/Idempotency-Key"
+     },
+     {
+      "$ref": "#/components/parameters/X-Input-SHA256"
+     },
+     {
+      "$ref": "#/components/parameters/traceparent"
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "examples": {
+        "normal": {
+         "value": {
+          "context": {
+           "analysisJobId": "6f2d8a41-3c5e-4b7a-9d10-2e3f4a5b6c7d",
+           "graphRevision": 7,
+           "inputRevision": 4,
+           "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+           "noteVersion": 3,
+           "pipelineVersion": "pipeline-fixture-1",
+           "stageExecutionId": "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e60",
+           "userId": "c49bdcd3-9f13-5186-93c2-28eccf386140"
+          },
+          "pairs": [
+           {
+            "a": {
+             "keyword": "재전송",
+             "text": "클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다."
+            },
+            "b": {
+             "keyword": "멱등성",
+             "text": "멱등한 연산은 여러 번 실행해도 한 번 실행한 것과 결과가 같다."
+            },
+            "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a01"
+           },
+           {
+            "a": {
+             "keyword": "타임아웃",
+             "text": "타임아웃은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다."
+            },
+            "b": {
+             "keyword": "멱등성",
+             "text": "멱등한 연산은 여러 번 실행해도 한 번 실행한 것과 결과가 같다."
+            },
+            "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a02"
+           },
+           {
+            "a": {
+             "keyword": "타임아웃",
+             "text": "타임아웃은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다."
+            },
+            "b": {
+             "keyword": "데드락",
+             "text": "데드락은 두 트랜잭션이 서로가 가진 잠금을 기다리며 멈춘 상태다."
+            },
+            "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a03"
+           },
+           {
+            "a": {
+             "keyword": "재전송",
+             "text": "클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다."
+            },
+            "b": {
+             "keyword": "데드락",
+             "text": "데드락은 두 트랜잭션이 서로가 가진 잠금을 기다리며 멈춘 상태다."
+            },
+            "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a04"
+           }
+          ],
+          "profileVersion": "link-screen-llm-1"
+         }
+        }
+       },
+       "schema": {
+        "$ref": "#/components/schemas/AiLinkScreenRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "normal": {
+          "value": {
+           "context": {
+            "analysisJobId": "6f2d8a41-3c5e-4b7a-9d10-2e3f4a5b6c7d",
+            "graphRevision": 7,
+            "inputRevision": 4,
+            "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+            "noteVersion": 3,
+            "pipelineVersion": "pipeline-fixture-1",
+            "stageExecutionId": "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e60",
+            "userId": "c49bdcd3-9f13-5186-93c2-28eccf386140"
+           },
+           "meta": {
+            "durationMs": 3100,
+            "model": "claude-haiku-5-5",
+            "modelRevision": "claude-haiku-5-5",
+            "preprocessingVersion": "markdown-source-map-1",
+            "profileVersion": "link-screen-llm-1",
+            "promptVersion": "pairscreen-llm-1",
+            "provider": "anthropic",
+            "schemaVersion": "1.0"
+           },
+           "results": [
+            {
+             "conclusion": "타임아웃 뒤 다시 보낸 요청이 중복으로 처리되지 않으려면 쓰기 요청을 멱등하게 만들어야 한다.",
+             "label": "useful",
+             "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a01"
+            },
+            {
+             "conclusion": "",
+             "label": "vague",
+             "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a02"
+            },
+            {
+             "conclusion": "",
+             "label": "unrelated",
+             "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a03"
+            },
+            {
+             "conclusion": "",
+             "label": "unsure",
+             "pairId": "7e8f9a0b-1c2d-4e3f-8a4b-5c6d7e8f9a04"
+            }
+           ],
+           "usage": {
+            "inputTokens": 820,
+            "outputTokens": 140
+           }
+          }
+         }
+        },
+        "schema": {
+         "$ref": "#/components/schemas/AiLinkScreenResponse"
+        }
+       }
+      },
+      "description": "검증 전 AI 출력"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error400"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error401"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error403"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error409"
+     },
+     "413": {
+      "$ref": "#/components/responses/Error413"
+     },
+     "415": {
+      "$ref": "#/components/responses/Error415"
+     },
+     "422": {
+      "$ref": "#/components/responses/Error422"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error429"
+     },
+     "500": {
+      "$ref": "#/components/responses/Error500"
+     },
+     "502": {
+      "$ref": "#/components/responses/Error502"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error503"
+     },
+     "504": {
+      "$ref": "#/components/responses/Error504"
+     }
+    },
+    "summary": "문장 쌍마다 이어서 새 결론이 나오는지 라벨 붙이기 (제안 operation)",
+    "tags": [
+     "내부 AI"
+    ],
+    "x-call-timeout-seconds": 130,
+    "x-contract-revision": "ai-link-cards-2026-12-09.1",
+    "x-contract-status": "proposed-pending-team-review",
+    "x-idempotency-owner": "BE 연결형 카드 실행 기록; FastAPI는 영속 중복 제거를 제공하지 않음",
+    "x-implementation-status": "planned"
+   }
+  },
+  "/link-cards/sentences": {
+   "post": {
+    "description": "노트 하나에서 키워드와 키워드마다 그 개념을 설명하는 원문 문장 하나를 뽑는다. profile은 link-sentences-student-1 하나이고 학생 모델(extract-student-1)만 쓴다. OpenAI Decisions 판정과 LLM은 부르지 않으며 결정적이다. 혼자 읽을 수 있는 문장만 돌려준다: 마크다운 강조 기호를 뺀 text가 20~300자이고, 표 칸(| 두 개 이상)·URL·이어 붙는 말(그래서·하지만·이것 등)로 시작하는 문장은 빼고 excluded.unreadable에 센다. startOffset·endOffset은 요청 note 본문의 UTF-16 코드 단위이고 quote는 그 구간 그대로다. text는 quote에서 **·__·` 를 지우고 앞뒤 공백을 뺀 글이다. terms는 text를 소문자로 바꿔 [A-Za-z][A-Za-z0-9_-]{2,}|[가-힣]{3,} 로 찾은 낱말을 처음 나온 순서로 중복 없이 담은 것이며 BE가 공유 낱말 신호에 쓴다. 문장이 400개를 넘으면 자르지 않고 502 OUTPUT_LIMIT_EXCEEDED다. 연결형 카드(docs #92)의 제안 operation이며 팀 검토 전이다. AI에서 이 기능은 기본 꺼짐(AI_LINK_CARDS_LLM)이고 꺼져 있으면 503 SERVICE_UNAVAILABLE이다. AI는 노트·결과를 저장하지 않고 캐시를 쓰지 않는다. 규칙은 api/rules.md \"연결형 카드\", 설명은 api/ai-api.md, 예시 파일은 api/examples/link-cards/.",
+    "operationId": "extractLinkSentences",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/X-Request-Id"
+     },
+     {
+      "$ref": "#/components/parameters/X-Attempt-Id"
+     },
+     {
+      "$ref": "#/components/parameters/Idempotency-Key"
+     },
+     {
+      "$ref": "#/components/parameters/X-Input-SHA256"
+     },
+     {
+      "$ref": "#/components/parameters/traceparent"
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "examples": {
+        "normal": {
+         "value": {
+          "context": {
+           "analysisJobId": "6f2d8a41-3c5e-4b7a-9d10-2e3f4a5b6c7d",
+           "graphRevision": 7,
+           "inputRevision": 4,
+           "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+           "noteVersion": 3,
+           "pipelineVersion": "pipeline-fixture-1",
+           "stageExecutionId": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+           "userId": "c49bdcd3-9f13-5186-93c2-28eccf386140"
+          },
+          "note": {
+           "body": "# 재시도 정책 🔁\n\n## 타임아웃\n\n**타임아웃**은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다.\n\n클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다.\n\n| 항목 | 값 |\n| --- | --- |\n| 재시도 | 3회 |\n",
+           "bodySha256": "cba661bcebcd20a002dfed4e2f723fe43cf3f66a56b9f4f05a0fb575acdce028",
+           "inputRevision": 4,
+           "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+           "noteVersion": 3,
+           "title": "재시도 정책",
+           "topic": {
+            "id": "bbd9fab8-6983-547d-a40f-5ef95c69076f",
+            "name": "네트워크"
+           }
+          },
+          "profileVersion": "link-sentences-student-1"
+         }
+        }
+       },
+       "schema": {
+        "$ref": "#/components/schemas/AiLinkSentencesRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "examples": {
+         "normal": {
+          "value": {
+           "context": {
+            "analysisJobId": "6f2d8a41-3c5e-4b7a-9d10-2e3f4a5b6c7d",
+            "graphRevision": 7,
+            "inputRevision": 4,
+            "noteId": "8a1d2f60-3c4b-4d8e-9f10-2b3c4d5e6f70",
+            "noteVersion": 3,
+            "pipelineVersion": "pipeline-fixture-1",
+            "stageExecutionId": "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e",
+            "userId": "c49bdcd3-9f13-5186-93c2-28eccf386140"
+           },
+           "excluded": {
+            "unreadable": 1
+           },
+           "meta": {
+            "durationMs": 140,
+            "model": "extract-student-1",
+            "modelRevision": "fixture-revision-1",
+            "preprocessingVersion": "markdown-source-map-1",
+            "profileVersion": "link-sentences-student-1",
+            "promptVersion": "link-sentences-rules-1",
+            "provider": "local",
+            "schemaVersion": "1.0"
+           },
+           "sentences": [
+            {
+             "aliases": [],
+             "confidence": 0.82,
+             "endOffset": 69,
+             "keyword": "타임아웃",
+             "ordinal": 0,
+             "quote": "**타임아웃**은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다.",
+             "startOffset": 22,
+             "terms": [
+              "타임아웃은",
+              "정해진",
+              "응답이",
+              "않으면",
+              "요청을",
+              "실패로",
+              "규칙이다"
+             ],
+             "text": "타임아웃은 정해진 시간 안에 응답이 오지 않으면 요청을 실패로 보는 규칙이다."
+            },
+            {
+             "aliases": [
+              "retransmission"
+             ],
+             "confidence": 0.74,
+             "endOffset": 103,
+             "keyword": "재전송",
+             "ordinal": 1,
+             "quote": "클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다.",
+             "startOffset": 71,
+             "terms": [
+              "클라이언트는",
+              "시간이",
+              "초과되면",
+              "요청을",
+              "재전송한다"
+             ],
+             "text": "클라이언트는 응답 시간이 초과되면 같은 요청을 재전송한다."
+            }
+           ]
+          }
+         }
+        },
+        "schema": {
+         "$ref": "#/components/schemas/AiLinkSentencesResponse"
+        }
+       }
+      },
+      "description": "검증 전 AI 출력"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error400"
+     },
+     "401": {
+      "$ref": "#/components/responses/Error401"
+     },
+     "403": {
+      "$ref": "#/components/responses/Error403"
+     },
+     "409": {
+      "$ref": "#/components/responses/Error409"
+     },
+     "413": {
+      "$ref": "#/components/responses/Error413"
+     },
+     "415": {
+      "$ref": "#/components/responses/Error415"
+     },
+     "422": {
+      "$ref": "#/components/responses/Error422"
+     },
+     "429": {
+      "$ref": "#/components/responses/Error429"
+     },
+     "500": {
+      "$ref": "#/components/responses/Error500"
+     },
+     "502": {
+      "$ref": "#/components/responses/Error502"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error503"
+     },
+     "504": {
+      "$ref": "#/components/responses/Error504"
+     }
+    },
+    "summary": "노트 하나에서 개념을 설명하는 문장 뽑기 (제안 operation)",
+    "tags": [
+     "내부 AI"
+    ],
+    "x-call-timeout-seconds": 35,
+    "x-contract-revision": "ai-link-cards-2026-12-09.1",
+    "x-contract-status": "proposed-pending-team-review",
+    "x-idempotency-owner": "BE 연결형 카드 실행 기록; FastAPI는 영속 중복 제거를 제공하지 않음",
+    "x-implementation-status": "planned"
+   }
+  }
+ }
+}

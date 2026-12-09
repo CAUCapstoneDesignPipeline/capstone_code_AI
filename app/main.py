@@ -17,6 +17,8 @@
   POST /internal/v1/verifications/analogies      verifyAnalogyMapping — 카드를 다른 모델이 판정
   POST /internal/v1/conversions/pages           convertPageImage — 쪽 이미지 한 장 → Markdown과 읽지 못한 곳 (쪽 이미지 변환, 기본 꺼짐)
   POST /internal/v1/reminder/sense-decisions    decideReminderSenses — 알림 후보 쌍마다 같은 개념·설명 확률 (OpenAI Decisions, 기본 꺼짐)
+  POST /internal/v1/link-cards/sentences        extractLinkSentences — 노트 → 키워드마다 개념 문장 하나 (연결형 카드, 학생 모델, 기본 꺼짐)
+  POST /internal/v1/link-cards/pair-screenings  screenLinkPairs — 문장 쌍마다 선별 라벨 (연결형 카드, 작은 LLM, 기본 꺼짐)
   GET  /internal/v1/health/live    getAiLiveness
   GET  /internal/v1/health/ready   getAiReadiness
 
@@ -35,6 +37,7 @@ from app.api.v1 import analogy as analogy_api
 from app.api.v1 import chat as chat_api
 from app.api.v1 import conversion as conversion_api
 from app.api.v1 import external as external_api
+from app.api.v1 import link_sentences as link_sentences_api
 from app.api.v1 import pipeline as pipeline_api
 from app.api.v1 import reminder as reminder_api
 from app.api.v1 import derive, embeddings, extract, health, links, reasoning
@@ -44,6 +47,7 @@ from app.core.errors import AiError, error_response, install_handlers, new_reque
 from app.services.concepts import ConceptExtractor, Idf, StaleIdfError
 from app.services.conversion.handwriting import PageConverter, converter_from_env
 from app.services.embeddings import HashEmbedder, SentenceTransformerEmbedder
+from app.services.links.pair_screen import contract_screen
 
 log = logging.getLogger("app")
 ANALOGY_ROLES = ("hypotheses", "rank", "map", "verify")      # 비슷한 개념 추천의 LLM 단계. app.state.analogy_<단계> 와 AI_ANALOGY_<단계>_LLM_*
@@ -81,7 +85,7 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
                typer=None, embedders: dict | None = None, explainer=None, edge_judge=None,
                explanation_judge=None, merge_judge=None, concept_filter=None, fact_extractor=None,
                soundness_judge=None, chat=None, external_finder=None, student=None, concept_llm=None, student_judge=None, pair_relations=None,
-               analogy_llms: dict | None = None, conversion_llm=None, reminder_sense=None) -> FastAPI:
+               analogy_llms: dict | None = None, conversion_llm=None, reminder_sense=None, link_screen_llm=None) -> FastAPI:
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -279,6 +283,16 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
                 log.info("알림 다른 뜻 판정 Decisions: %s", st.reminder_sense.model)
             except Exception as e:      # reminder-sense-decisions-1 만 준비되지 않은 상태로 둔다 (503)
                 log.error("알림 다른 뜻 판정을 만들지 못했다: %s", e)
+        if settings.link_cards_llm and st.link_screen is None:
+            try:
+                from app.services.llm import make_llm
+                cfg = role_llm_config("link_screen", "low")       # 쌍마다 라벨 하나를 고르는 짧은 판단 (/dev 선별과 같은 effort)
+                if cfg is None:
+                    raise ValueError("연결형 카드 선별 LLM 제공자가 없다 (AI_LINK_SCREEN_LLM_PROVIDER, AI_LLM_PROVIDER 또는 ANTHROPIC_API_KEY)")
+                st.link_screen = contract_screen(make_llm(cfg))
+                log.info("연결형 카드 선별 LLM: %s · %s · effort %s", cfg.provider, cfg.model, cfg.effort)
+            except Exception as e:      # link-screen-llm-1 만 준비되지 않은 상태로 둔다 (503)
+                log.error("연결형 카드 선별 LLM 을 만들지 못했다: %s", e)
         for pid in settings.embedding_profiles:
             if pid in st.embedders:
                 continue
@@ -320,6 +334,11 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
     app.state.conversion_handwriting = PageConverter(conversion_llm) if settings.conversion_llm and conversion_llm is not None else None
     # 알림 다른 뜻 판정은 스위치(AI_REMINDER_SENSE_LLM)가 켜졌을 때만 준비된다. 꺼져 있으면 주입한 것도 쓰지 않는다 (profile 이 준비되지 않아 503)
     app.state.reminder_sense = reminder_sense if settings.reminder_sense_llm else None
+    # 연결형 카드는 스위치(AI_LINK_CARDS_LLM)가 켜졌을 때만 준비된다. 꺼져 있으면 주입한 것도 쓰지 않는다 (profile 이 준비되지 않아 503)
+    # 개념 문장 뽑기는 모델을 부르지 않고 학생 모델과 추출기만 쓰지만 같은 스위치를 따른다
+    on = settings.link_cards_llm
+    app.state.link_sentences = True if on else None
+    app.state.link_screen = contract_screen(link_screen_llm) if on and link_screen_llm is not None else None
     app.state.pipeline_override = None             # PUT /pipeline 로 정한 기본 (메모리에만)
     app.state.embedders = dict(embedders or {})
     app.state.inflight = asyncio.Semaphore(settings.max_inflight)
@@ -341,7 +360,7 @@ def create_app(settings: Settings | None = None, extractor: ConceptExtractor | N
         return response
 
     install_handlers(app)
-    for router in (extract.router, embeddings.router, reasoning.router, links.router, derive.router, chat_api.router, external_api.router, analogy_api.router, conversion_api.router, reminder_api.router, pipeline_api.router, health.router):
+    for router in (extract.router, embeddings.router, reasoning.router, links.router, derive.router, chat_api.router, external_api.router, analogy_api.router, conversion_api.router, reminder_api.router, link_sentences_api.router, pipeline_api.router, health.router):
         app.include_router(router, prefix=API_PREFIX)
     if settings.dev_ui:                 # 개발용 playground. 로컬 노트를 읽으므로 배포에서는 켜지 않는다
         from pathlib import Path
