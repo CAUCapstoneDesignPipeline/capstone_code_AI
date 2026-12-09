@@ -48,6 +48,7 @@ docker build -t capstone-ai --build-arg SOURCE_REVISION=$(git rev-parse HEAD) .
 | `AI_CONCEPTS_LLM=1` | 아니오 | `extract-llm-1` (LLM 이 노트를 읽고 개념을 뽑는다, [concept-student.md](eval/concept-student.md)). **기본 꺼짐** — 노트 원문이 provider 로 나가고 호출마다 몇 초·비용이 든다. 모델은 `AI_CONCEPTS_LLM_PROVIDER`·`_MODEL`·`_EFFORT` (정하지 않으면 anthropic `claude-sonnet-5-5`, effort `medium`: 정확도를 잰 값. Opus 와 정확도가 같거나 높고 더 빠르다). 빠른 `extract-student-1` 은 이 설정과 무관하게 항상 켜진다 (모델 파일은 이미지에 들어 있다) |
 | `AI_CONVERSION_LLM=1` | 아니오 | 쪽 이미지 변환 `POST /internal/v1/conversions/pages` ([평가](eval/handwriting-conversion.md)). **기본 꺼짐** — 쪽 이미지가 모델 제공자로 나가고 호출마다 비용이 든다. 꺼져 있으면 인증 뒤 503이고 기존 경로와 readiness는 그대로다. 모델은 `AI_CONVERSION_HANDWRITING_LLM_PROVIDER`·`_MODEL` (둘 다 있어야 한다. 다른 역할의 설정이나 코드의 기본 모델로 물러나지 않는다)·`_EFFORT` (기본 `medium`). 운영에서 켜는 조건은 아래 "쪽 이미지 변환을 운영에서 켜려면"에 있다. 설정이나 제공자 키가 없으면 켜져 있어도 이 경로만 503이다. 요청 본문 상한은 이 경로만 6 MiB이고 호출 하나가 처리 자리(`AI_MAX_INFLIGHT`) 하나를 끝날 때까지 쓴다 (쪽 하나에 중앙값 27초) |
 | `AI_REMINDER_SENSE_LLM=1` | 아니오 | 알림 후보 쌍의 다른 뜻 판정 `POST /internal/v1/reminder/sense-decisions` ([평가](eval/reminder.md)). **기본 꺼짐** — 키워드·문장·과목 이름·노트 제목이 OpenAI 로 나가고 호출마다 비용이 든다. 꺼져 있으면 인증 뒤 503이고 기존 경로와 readiness는 그대로다. 이 경로는 늘 OpenAI Decisions 를 `OPENAI_API_KEY` 와 `AI_DECISIONS_MODEL`(기본 `gpt-6-luna`)로 부르며 분석의 제공자 설정으로 물러나지 않는다. 키워드 추출의 `AI_DECISIONS_JUDGE` 와 따로라서 한쪽을 켜거나 꺼도 다른 쪽은 그대로다. 키가 없으면 켜져 있어도 이 경로만 503이다. 운영에서 켜는 조건은 아래 "알림 다른 뜻 판정을 운영에서 켜려면"에 있다. 전체 처리 제한은 이 경로만 30초이고 요청 하나가 처리 자리(`AI_MAX_INFLIGHT`) 하나를 끝날 때까지 쓴다 |
+| `AI_LINK_CARDS_LLM=1` | 아니오 | 연결형 카드의 쌍 선별·카드 만들기 (profile `link-screen-llm-1`·`link-card-llm-1`). **기본 꺼짐**. 문장 쌍이 모델 제공자로 나가고, 카드 만들기는 Anthropic 웹 검색을 쓴다. 모델은 선별 `AI_LINK_SCREEN_LLM_*`, 생성 `AI_LINK_GENERATE_LLM_*`, 확인 `AI_LINK_CHECK_LLM_*` (각각 `_PROVIDER`·`_MODEL`·`_EFFORT`). 운영에 올리는 순서는 아래 "연결형 카드를 운영에 올리려면"에 있다 |
 | `AI_DECISIONS_JUDGE` (`0`/`1`, 없으면 `OPENAI_API_KEY` 가 있을 때 켜짐) | 아니오 | `extract-student-decisions-1` (학생 후보를 OpenAI Decisions API 가 판정, [concept-student.md](eval/concept-student.md)) 과 `extract-student-pairs-1` · `extract-student-decisions-pairs-1` (관계를 후보 쌍마다 Decisions 로 판정해 학습한 분류기로 고름, [relations.md](eval/relations.md)). **키가 있으면 기본 켜짐**(켜는 것은 profile 을 쓸 수 있게 할 뿐이고 노트 원문은 그 profile 이나 기본 파이프라인 `extract-default` 가 그것일 때 OpenAI 로 나간다; 끄려면 `0`) — 미리보기 API 라 모델은 `AI_DECISIONS_MODEL`(기본 `gpt-6-luna`)만 받으며, 노트 하나에 요청 두 개(관계 profile 은 하나 더, 입력 약 6만 토큰)가 분당 토큰 한도를 쓴다. 키는 `OPENAI_API_KEY`. **release manifest 계약은 아직 이 기능을 모른다**: manifest 의 provider 는 하나(키 하나)라서 OpenAI 가 아닌 release 에서는 이 기능을 켤 방법이 없다. 배포에서 쓰려면 manifest 에 OpenAI 키·플래그를 더하는 계약 변경이 먼저다 (지금은 로컬·개발 서버용). `AI_PIPELINE=<profile id>` 는 `extract-default` 가 가리킬 profile 을 못박는다 (바꾸는 API: [be-integration.md](be-integration.md)) |
 | `AI_EMBEDDING_PROFILES` | 아니오 | 켤 임베딩 profile. 별칭 병합 후보 찾기는 `embeddings-bge-m3-1` (약 2 GB 메모리, [선택 근거](eval/alias-embeddings.md)). embeddings extra 로 빌드한 이미지만 |
 | `AI_MAX_INFLIGHT`, `AI_LLM_TIMEOUT_SECONDS` | 아니오 | 동시성, LLM 한 번 호출 제한(기본 90초) |
@@ -70,6 +71,20 @@ docker build -t capstone-ai --build-arg SOURCE_REVISION=$(git rev-parse HEAD) .
 - **`AI_DECISIONS_JUDGE=0`**: OpenAI 키를 넣는 배포에서는 이 값을 명시한다. `AI_DECISIONS_JUDGE`가 `0`·`1`이 아니면 `app/core/config.py`가 `OPENAI_API_KEY` 유무로 정하므로, 값이 없으면 키를 넣는 것만으로 키워드 추출의 Decisions 판정(학생 판정, 관계 분류기)이 켜진다. 그러면 기본 파이프라인 `extract-default`의 첫 순위가 `extract-student-decisions-pairs-1`이 되어 노트 원문이 OpenAI로 나가고 분석 결과가 바뀐다. 호스트 도구는 지금 이 변수를 넣지 않는다. 판정 경로의 준비 여부는 이 값과 따로 스위치와 키로만 정해진다.
 - **manifest와 호스트 도구**: 호스트 도구는 manifest의 `flags`를 `AI_<이름>_LLM`으로 옮긴다. `flags.reminder_sense`가 `AI_REMINDER_SENSE_LLM`이 되도록 `deploy/gcp/manifest.py`와 `host_driver.py`의 선택 flag 목록에 `reminder_sense`를 더해야 한다. 다른 선택 flag처럼 같은 이름의 모델·effort를 요구하지 않게(모델은 `AI_DECISIONS_MODEL`이다) 하고, flag가 없는 manifest에는 `AI_REMINDER_SENSE_LLM=0`을 명시하게 한다. 호스트 도구는 배포가 갱신하지 않으므로 고친 도구를 호스트에 다시 설치하고 manifest의 `bootstrapRevision`을 새 commit으로 맞춘다.
 - **동시 처리**: 요청 하나가 처리 자리(`runtime.maxInflight`, 1~8) 하나를 끝날 때까지 쓴다. 측정에서 요청 하나는 중앙값 0.38초, 가장 긴 것이 0.81초라 오래 쥐지는 않는다. 분석이 쓰는 수에 BE가 동시에 보낼 판정 호출 수(기본 1)를 더한 값 이상으로 두고, 자리가 없으면 429 `AI_BUSY`이고 BE가 두 번까지 다시 부른다.
+
+## 연결형 카드를 운영에 올리려면
+
+manifest 의 선택 flag `link_cards` 가 `AI_LINK_CARDS_LLM` 이 되고, 역할 `link_screen`·`link_generate`·`link_check` 가 위의 역할별 모델 변수가 된다. flag 가 없거나 false 이면 호스트 도구가 `AI_LINK_CARDS_LLM=0` 을 명시한다. 켜려면 세 역할이 모두 고정되어 있어야 하고, 확인 모델은 생성 모델과 달라야 하며, 제공자는 anthropic 이어야 한다. 끈 채로는 이 검사를 하지 않는다.
+
+호스트 도구는 배포가 갱신하지 않으므로 아래 순서를 지킨다. 옛 도구는 새 역할과 flag 가 든 manifest 를 거부하고, 도구와 manifest 의 `bootstrapRevision` 이 다르면 새 도구도 거부한다.
+
+1. 이 도구 변경을 `develop` 에 병합한다.
+2. AI VM 의 도구를 병합 commit 으로 다시 설치한다 (`install.sh reviewed-host.json <병합 commit>`, `/opt/capstone-ai/REVISION` 이 그 commit 이 된다).
+3. 바로 이어서 capstone_deploy `config/ai.json` 의 `bootstrapRevision` 을 같은 commit 으로 바꾸고 세 역할의 모델과 `link_cards: false` 를 넣은 PR 을 병합한다. 2와 3 사이에 AI 배포를 돌리지 않는다.
+4. AI 저장소의 Release 워크플로에서 `config` 로 반영한다. 이때는 꺼진 채로 들어간다.
+5. 세 operation 이 든 이미지가 릴리즈된 뒤, 켤 때 `config/ai.json` 의 `link_cards` 를 true 로 바꾸는 PR 을 따로 내고 `config` 로 반영한다. 사용자에게 보이는지는 BE 의 기능 플래그가 정한다.
+
+새 profile 은 비슷한 개념 추천과 같이 manifest 의 `profiles` 에 넣지 않는다. 그 목록은 readiness 에 모두 나와야 하는데, 꺼진 기능의 profile 은 나오지 않으므로 넣으면 배포가 멈춘다.
 
 `AI_DEV_UI` 는 이미지에서 `0` 이고 playground 코드도 없다. 켜면 시작하지 못한다 (의도된 동작).
 
@@ -198,7 +213,7 @@ manifest v1은 `deploy/gcp/manifest.py`로 검증한다. 필수 필드:
 | `profiles` | 준비되어야 할 전체 profile; dev profile 금지 |
 | `idf` | AI artifact bucket/object, 양의 숫자 generation, SHA256, 일치 source SHA |
 | `provider` | `name`, relation/facts/explain/verify/sound별 명시 `models`·`efforts`, timeout≤90초 |
-| `flags` | relation/explain/verify 명시 boolean. 켜진 profile은 readiness와 대조. 선택으로 `chat` boolean — `true` 이면 챗봇을 켠다 (`provider.models.chat`·`efforts.chat` 이 함께 고정되어 있어야 한다). 없으면 host driver 가 `AI_CHAT_LLM=0` 을 명시해 챗봇이 꺼진다 (옛 manifest 도 그대로 유효). 같은 방식의 선택으로 `external`(외부 지식)·`concepts`(`extract-llm-1`): `flags.<이름>` · `provider.models.<이름>` · `provider.efforts.<이름>` (둘 다 기본 꺼짐). |
+| `flags` | relation/explain/verify 명시 boolean. 켜진 profile은 readiness와 대조. 선택으로 `chat` boolean — `true` 이면 챗봇을 켠다 (`provider.models.chat`·`efforts.chat` 이 함께 고정되어 있어야 한다). 없으면 host driver 가 `AI_CHAT_LLM=0` 을 명시해 챗봇이 꺼진다 (옛 manifest 도 그대로 유효). 같은 방식의 선택으로 `external`(외부 지식)·`concepts`(`extract-llm-1`): `flags.<이름>` · `provider.models.<이름>` · `provider.efforts.<이름>` (둘 다 기본 꺼짐). 여러 역할을 묶는 선택 flag 로 `analogy`(역할 `analogy_*` 넷)와 `link_cards`(역할 `link_screen`·`link_generate`·`link_check`)가 있다. |
 | `secrets` | serviceToken/providerKey/tlsBundle 전체 resource와 숫자 version |
 | `tls` | zonal 내부 DNS SAN, public CA PEM SHA256 |
 | `cache` | `responses: disabled`, `modelScope: pinned-revision` |
