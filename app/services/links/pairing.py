@@ -65,6 +65,70 @@ class Element:
     external: tuple = field(default=(), compare=False, hash=False)   # generated: 외부 자료들 [{url, title, quote, retrievedAt}]
 
 
+def terms_of(text: str) -> tuple[str, ...]:
+    """공유 낱말 신호의 낱말: 소문자로 바꾼 글에서 TOKEN 으로 찾은 낱말, 처음 나온 순서, 중복 없음 (PairingIndex.tokens 와 같은 규칙)."""
+    return tuple(dict.fromkeys(TOKEN.findall(text.lower())))
+
+
+# ---- 노트 하나의 개념 문장 (연결형 카드의 extractLinkSentences) ----
+
+SENTENCE_NOTE = "note"          # 노트 하나만 색인하므로 노트 이름은 아무 값이나 같다
+MAX_SENTENCE_ALIASES = 10       # AiLinkSentence.aliases maxItems
+
+
+@dataclass(frozen=True)
+class NoteSentence:
+    keyword: str
+    aliases: tuple[str, ...]
+    text: str                       # quote 에서 마크다운 기호를 빼고 앞뒤 공백을 뺀 글 (clean)
+    start: int                      # 노트 본문 안 위치 (UTF-16)
+    end: int
+    quote: str                      # 본문의 [start, end) 그대로
+    confidence: float
+    terms: tuple[str, ...]
+
+
+class _Given:
+    """build_entry 에 이미 고른 개념을 넘기는 추출기 자리. 추출기를 다시 돌리지 않는다."""
+
+    def __init__(self, selected):
+        self.selected = selected
+
+    def extract(self, note_id: str, text: str):
+        return self.selected
+
+
+def note_sentences(body: str, selected: dict) -> tuple[list[NoteSentence], int]:
+    """(개념 문장들, 혼자 읽을 수 없어 뺀 수). selected: 학생 모델이 고른 개념 key → 언급들 (UTF-16, Student.select 의 결과).
+    키워드·별칭 묶기와 설명 문장 고르기는 /dev 제안 흐름과 같은 build_entry · build_keywords · elements_from 이다.
+    키워드마다 첫 개념(이 노트에서 가장 중요한 표기)의 설명 문장 하나를 쓰고, gate 를 넘지 못하면 빼고 센다. 문서 순서로 돌려준다.
+    결정적이고 LLM 을 부르지 않는다 (관계 판정 typer 없이 build_entry 를 부른다)."""
+    import uuid
+    from collections import Counter as _Counter
+
+    from app.services.relations import Limits
+
+    from .corpus import Corpus, build_entry
+    from .keywords import build_keywords
+
+    entry = build_entry(SENTENCE_NOTE, body, _Given(selected), lambda given: given, [], Limits())
+    ns = uuid.UUID("6f1c0b7e-5d1a-4c55-9d1e-6a0e3b1c2d40")
+    keywords, meta = build_keywords(Corpus({SENTENCE_NOTE: entry}, _Counter()), lambda n: str(uuid.uuid5(ns, n)),
+                                    lambda *parts: str(uuid.uuid5(ns, "\x1f".join(map(str, parts)))))
+    out, unreadable, seen = [], 0, set()
+    for e in elements_from(keywords, meta):
+        if e.keyword_id in seen:                       # 키워드마다 첫 개념 하나
+            continue
+        seen.add(e.keyword_id)
+        if not gate(e.text):
+            unreadable += 1
+            continue
+        out.append(NoteSentence(e.keyword, e.aliases[:MAX_SENTENCE_ALIASES], e.text, e.start, e.end, e.quote,
+                                float(e.confidence or 0.0), terms_of(e.text)))
+    out.sort(key=lambda s: (s.start, s.end, s.keyword))
+    return out, unreadable
+
+
 def pair_fingerprint(concept_a: str, concept_b: str) -> str:
     """같은 추천인가: 두 요소의 개념 id (순서 없이). 결론 문장과 요소의 문장·근거 위치는 넣지 않는다 — 노트를 고치고 다시 분석해도,
     다른 노트에서 시작해 A·B 가 뒤바뀌어도 같은 짝이면 같은 값이다. 사용자는 BE 가 앞에 붙인다. (회의 2026-11-04: 지문 = 근거 개념 id)"""
